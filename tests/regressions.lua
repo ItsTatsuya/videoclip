@@ -145,4 +145,59 @@ assert(rendered:find('Preferences', 1, true))
 messages['videoclip-set-end']('1e999')
 messages['videoclip-menu-open']()
 assert(not rendered:find('inf', 1, true))
+
+-- Config values are normalized when read, before menus copy them.
+local cfg_mgr = require('config.config')
+local mpopt = require('mp.options')
+local old_read_options = mpopt.read_options
+mpopt.read_options = function(c) c.audio_bitrate, c.video_encoder = '64', 'nvenc' end
+local loaded = cfg_mgr.read_config_file()
+mpopt.read_options = old_read_options
+assert(loaded.audio_bitrate == '64k', loaded.audio_bitrate)
+assert(loaded.video_encoder == 'gpu' and loaded.video_codec == 'h264_nvenc')
+
+-- Custom upload commands accept single quotes and a leading ~.
+local old_expand = h.expand_path
+h.expand_path = function(path) return (path:gsub('^~', '/home/u')) end
+assert(utils.format_json(h.build_upload_command("curl -F'file=@%f' https://0x0.st", '/tmp/a b%f.mp4'))
+        == '["curl","-Ffile=@/tmp/a b%f.mp4","https://0x0.st"]')
+assert(utils.format_json(h.build_upload_command('bash ~/upload.sh "%f"', '/tmp/~x.mp4'))
+        == '["bash","/home/u/upload.sh","/tmp/~x.mp4"]')
+h.expand_path = old_expand
+
+-- curl -F splits unquoted file names at , and ;.
+assert(h.curl_form_file('fileToUpload', 'C:\\clips\\a,b;"c".mp4')
+        == 'fileToUpload=@"C:\\\\clips\\\\a,b;\\"c\\".mp4"')
+
+-- Only web URLs from an upload response reach the system opener.
+local opened = {}
+old_set, old_copy = mp.set_property, platform.clipboard.copy
+local old_commandv = mp.commandv
+mp.set_property = function() return nil, 'property unavailable' end
+platform.clipboard.copy = function() return { status = 1 } end
+mp.commandv = function(_, _, target) opened[#opened + 1] = target end
+platform.copy_or_open_url('C:\\Windows\\System32\\calc.exe')
+platform.copy_or_open_url('<html>502 Bad Gateway</html>')
+platform.copy_or_open_url('https://files.catbox.moe/abc.mp4')
+mp.set_property, platform.clipboard.copy, mp.commandv = old_set, old_copy, old_commandv
+assert(#opened == 1 and opened[1] == 'https://files.catbox.moe/abc.mp4')
+
+-- The mpv backend encodes with the running mpv, even when mpv is not on PATH.
+local old_subprocess, old_file_info = h.subprocess, utils.file_info
+h.subprocess = function(args)
+    if args[1] == 'powershell.exe' then return { status = 0, stdout = 'C:\\Apps\\mpv\\mpv.exe\r\n' } end
+    if args[1] == 'C:\\Apps\\mpv\\mpv.com' and args[2] == '--version' then return { status = 0, stdout = 'mpv 0.41.0' } end
+    return { status = 1, stdout = '' }
+end
+utils.file_info = function(path)
+    if path == 'C:\\Apps\\mpv\\mpv.com' then return { is_file = true } end
+    return old_file_info(path)
+end
+local running = require('encoder.mpv').new(fixtures.make_config({}), fixtures.make_timings())
+fixtures.with_properties(running.set_alive, { platform = 'windows', pid = 4242 })
+h.subprocess, utils.file_info = old_subprocess, old_file_info
+mp.set_property('platform', nil)
+mp.set_property('pid', nil)
+assert(running.is_alive())
+assert(running.mkargs_audio('/tmp/out.opus')[1] == 'C:\\Apps\\mpv\\mpv.com')
 print('Regression tests passed.')
