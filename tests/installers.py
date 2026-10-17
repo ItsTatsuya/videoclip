@@ -188,6 +188,8 @@ def ffmpeg_checks(powershell, work, script, plugin_archive, plugin_sums):
 
 
 def main():
+    # Launched from PowerShell 7, Windows PowerShell inherits pwsh's module path and can't find Get-FileHash.
+    os.environ.pop('PSModulePath', None)
     with tempfile.TemporaryDirectory(prefix='videoclip-install-tests-') as work:
         work = Path(work)
         # Same layout as the release assets built by `make`.
