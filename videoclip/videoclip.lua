@@ -226,12 +226,6 @@ function Menu:close(switching)
     end
 end
 
-function Menu:update()
-    local osd = OSD:new():config(config)
-    osd:append('Dummy menu.'):newline()
-    self:overlay_draw(osd:get_text())
-end
-
 ------------------------------------------------------------
 -- Main menu
 
@@ -453,8 +447,6 @@ pref_menu.keybindings = {
     end },
     { key = 's', fn = function()
         pref_menu:save()
-    end },
-    { key = 'c', fn = function()
     end },
     { key = 'ESC', fn = function()
         pref_menu:close()

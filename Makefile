@@ -8,12 +8,17 @@ VERSION     ?= $(shell git describe --tags $(BRANCH) 2>/dev/null || echo dev)
 RELEASE_DIR := .github/RELEASE
 ZIP         := $(RELEASE_DIR)/$(PROJECT)_$(VERSION).zip
 
+# Installer layout (root main.lua shim, LICENSE, videoclip/) for docs/install.ps1 and docs/install.sh.
+INSTALLER_ZIP       := $(RELEASE_DIR)/$(PROJECT)-installer.zip
+INSTALLER_TAR       := $(RELEASE_DIR)/$(PROJECT)-installer.tar.gz
+CHECKSUMS           := $(RELEASE_DIR)/SHA256SUMS
+
 EXAMPLE_CONFIG      := $(PROJECT)/config/default_config.conf
 EXAMPLE_CONFIG_COPY := $(RELEASE_DIR)/$(PACKAGE).conf
 
 .PHONY: all install uninstall clean
 
-all: $(ZIP) $(EXAMPLE_CONFIG_COPY)
+all: $(ZIP) $(EXAMPLE_CONFIG_COPY) $(CHECKSUMS)
 
 $(RELEASE_DIR):
 	mkdir -p "$@"
@@ -24,6 +29,12 @@ $(ZIP): | $(RELEASE_DIR)
 	--format=zip \
 	--output "$@" \
 	"$(BRANCH):$(PROJECT)"
+
+$(INSTALLER_ZIP) $(INSTALLER_TAR): | $(RELEASE_DIR)
+	git archive --prefix=$(PROJECT)/ --output "$@" "$(BRANCH)" main.lua LICENSE $(PROJECT)
+
+$(CHECKSUMS): $(INSTALLER_ZIP) $(INSTALLER_TAR)
+	cd "$(RELEASE_DIR)" && sha256sum $(notdir $^) > $(notdir $@)
 
 $(EXAMPLE_CONFIG_COPY): $(EXAMPLE_CONFIG) | $(RELEASE_DIR)
 	cp -- "$<" "$@"
@@ -40,4 +51,5 @@ uninstall:
 	rm -rf -- "$(PREFIX)/scripts/$(PROJECT)"
 
 clean:
-	rm -vf -- "$(EXAMPLE_CONFIG_COPY)" "$(RELEASE_DIR)/$(PROJECT)_"*.zip
+	rm -vf -- "$(EXAMPLE_CONFIG_COPY)" "$(RELEASE_DIR)/$(PROJECT)_"*.zip \
+		"$(INSTALLER_ZIP)" "$(INSTALLER_TAR)" "$(CHECKSUMS)"

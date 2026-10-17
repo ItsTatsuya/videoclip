@@ -1,0 +1,43 @@
+name: "tests"
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  lua:
+    name: "Lua ${{ matrix.lua }}"
+    runs-on: "ubuntu-latest"
+    strategy:
+      fail-fast: false
+      matrix:
+        lua: [lua5.1, luajit]
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y ${{ matrix.lua }}
+      - run: ${{ matrix.lua }} tests/run.lua
+      - run: ${{ matrix.lua }} tests/hardware_encoding.lua
+
+  installers:
+    name: "Installers (${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - run: python tests/installers.py
+
+  release-build:
+    name: "Release build"
+    runs-on: "ubuntu-latest"
+    steps:
+      - uses: actions/checkout@v7
+      - run: make BRANCH=HEAD VERSION=ci
+      - name: "Installer archive matches its checksum"
+        working-directory: .github/RELEASE
+        run: |
+          sha256sum -c SHA256SUMS
+          tar -tzf videoclip-installer.tar.gz videoclip/main.lua videoclip/videoclip/main.lua

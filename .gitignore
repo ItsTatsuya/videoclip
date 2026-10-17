@@ -4,6 +4,8 @@ mcps/
 
 .github/RELEASE/*.conf
 .github/RELEASE/*.zip
+.github/RELEASE/*.tar.gz
+.github/RELEASE/SHA256SUMS
 
 /*.md
 !/README.md

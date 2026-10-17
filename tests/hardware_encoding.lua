@@ -33,6 +33,7 @@ package.loaded['platform'] = { default_video_folder = '/tmp', default_audio_fold
 local fixtures = require('test_fixtures')
 local config = require('config.config')
 local h = require('helpers')
+local INIT_FAILURE = { status = 1, stderr = 'Could not open encoder before EOF' }
 local function has(args, value) assert(fixtures.contains(args, value), 'Missing ' .. value) end
 for _, module in ipairs({ 'config.config', 'encoder.mpv', 'encoder.ffmpeg', 'encoder.encoder' }) do
     require(module).run_tests()
@@ -64,7 +65,7 @@ for _, vendor in ipairs({ 'nvenc', 'amf', 'qsv' }) do
         h.subprocess_async = function(a, cb) table.insert(calls, { args = a, cb = cb }) end
         facade.create_clip('video', function() completed = completed + 1 end)
         assert(#calls == 1 and facade.is_busy())
-        calls[1].cb(true, { status = 1 }, nil)
+        calls[1].cb(true, INIT_FAILURE, nil)
         assert(#calls == 2)
         has(calls[2].args, use_ffmpeg and 'libx264' or '--ovc=libx264')
         assert(cfg.video_encoder == vendor and cfg.video_codec == 'h264_' .. vendor)
@@ -91,7 +92,7 @@ for _, use_ffmpeg in ipairs({ false, true }) do
         for i = 1, success_index do
             assert(#calls == i)
             has(calls[i].args, use_ffmpeg and codecs[i] or '--ovc=' .. codecs[i])
-            calls[i].cb(true, { status = i == success_index and 0 or 1 }, nil)
+            calls[i].cb(true, i == success_index and { status = 0 } or INIT_FAILURE, nil)
         end
         assert(completed == 1 and not facade.is_busy() and cfg.video_encoder == 'gpu')
         calls = {}
@@ -102,10 +103,24 @@ for _, use_ffmpeg in ipairs({ false, true }) do
         local i = 1
         while calls[i] do
             assert(i <= 4)
-            calls[i].cb(true, { status = 1 }, nil)
+            calls[i].cb(true, INIT_FAILURE, nil)
             i = i + 1
         end
         assert(#calls == 4 and not facade.is_busy())
     end
 end
 print('PASS: automatic GPU selection, cached detection, CPU fallback and terminal failure')
+-- A GPU run that fails for a reason unrelated to the encoder is reported once, not re-encoded.
+for _, use_ffmpeg in ipairs({ false, true }) do
+    local cfg = fixtures.make_config({ video_encoder = 'gpu', use_ffmpeg = use_ffmpeg })
+    local facade = require('encoder.encoder').new()
+    facade.init(cfg, fixtures.make_timings(), { check_alive = false })
+    facade.is_alive = function() return true end
+    local calls = {}
+    h.subprocess_async = function(a, cb) calls[#calls + 1] = { args = a, cb = cb } end
+    facade.create_clip('video')
+    calls[1].cb(true, { status = 1, stderr = 'Error opening output files: No space left on device' }, nil)
+    assert(#calls == 1, 'non-encoder failure must not retry')
+    assert(not facade.is_busy())
+end
+print('PASS: non-encoder GPU failures are not retried')

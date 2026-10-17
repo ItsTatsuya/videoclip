@@ -34,4 +34,6 @@ jobs:
           name: "videoclip ${{github.ref_name}}"
           files: |
             .github/RELEASE/*.zip
+            .github/RELEASE/*.tar.gz
             .github/RELEASE/*.conf
+            .github/RELEASE/SHA256SUMS

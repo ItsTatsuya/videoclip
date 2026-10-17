@@ -41,10 +41,6 @@ function OSD:size(size)
     return self:append('{\\fs'):append(size):append('}')
 end
 
-function OSD:font(name)
-    return self:append('{\\fn'):append(name):append('}')
-end
-
 function OSD:align(number)
     return self:append('{\\an'):append(number):append('}')
 end
@@ -61,20 +57,8 @@ function OSD:color(code)
                :append('&}')
 end
 
-function OSD:text(text)
-    return self:append(text)
-end
-
-function OSD:new_layer()
-    return self:append('\n')
-end
-
 function OSD:bold(s)
     return self:append('{\\b1}'):append(s):append('{\\b0}')
-end
-
-function OSD:italics(s)
-    return self:append('{\\i1}'):append(s):append('{\\i0}')
 end
 
 function OSD:submenu(text)

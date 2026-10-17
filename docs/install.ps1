@@ -1,9 +1,12 @@
 # Videoclip installer for Windows PowerShell 5.1+ / PowerShell 7.
 # Run again to update. Preferences remain outside the plugin directory.
+# Installs the latest GitHub release after checking it against the release's SHA256SUMS.
+# A fresh install asks for a few settings; -Defaults skips the questions.
 # -SkipFfmpeg is intended for offline installer tests or externally managed dependencies.
 param(
     [string]$ConfigDir,
-    [switch]$SkipFfmpeg
+    [switch]$SkipFfmpeg,
+    [switch]$Defaults
 )
 
 & {
@@ -195,6 +198,53 @@ param(
         return Get-FfmpegExecutable -AdditionalRoot $InstallRoot
     }
 
+    function Test-CanPrompt {
+        if ($Defaults -or [Console]::IsInputRedirected -or -not [Environment]::UserInteractive) { return $false }
+        return -not ([Environment]::GetCommandLineArgs() | Where-Object { $_ -like '-NonI*' })
+    }
+
+    function Read-Choice {
+        param([string]$Prompt, [string]$Default, [string[]]$Allowed)
+
+        while ($true) {
+            $answer = (Read-Host "$Prompt [$Default]").Trim()
+            if (-not $answer) { return $Default }
+            if (-not $Allowed -or $Allowed -contains $answer.ToLowerInvariant()) {
+                return $(if ($Allowed) { $answer.ToLowerInvariant() } else { $answer })
+            }
+            Write-Host "Enter one of: $($Allowed -join ', ')"
+        }
+    }
+
+    function Read-InstallSettings {
+        Write-Host ''
+        Write-Host 'Set up Videoclip. Press Enter to keep a default; change anything later with p in mpv.'
+        $settings = [ordered]@{}
+        $settings.video_folder_path = Read-Choice 'Folder for video clips' '~/Videos'
+        $settings.audio_folder_path = Read-Choice 'Folder for audio clips' '~/Music'
+        $settings.video_format = Read-Choice 'Video format (mp4, vp9, vp8)' 'mp4' @('mp4', 'vp9', 'vp8')
+        if ($settings.video_format -eq 'mp4') {
+            $gpus = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue |
+                ForEach-Object { $_.Name } | Where-Object { $_ -match 'NVIDIA|AMD|Radeon|Intel' })
+            if ($gpus) { Write-Host "Graphics: $($gpus -join ', ')" }
+            $settings.video_encoder = Read-Choice 'Encoder: cpu, or gpu (falls back to cpu if unsupported)' 'cpu' @('cpu', 'gpu')
+        }
+        $settings.video_height = Read-Choice 'Video height (240, 360, 480, 720, 1080, 1440, 2160)' '480' `
+            @('240', '360', '480', '720', '1080', '1440', '2160')
+        Write-Host ''
+        return $settings
+    }
+
+    function Write-InstallConfig {
+        param([string]$Template, [string]$Destination, [System.Collections.IDictionary]$Settings)
+
+        $lines = foreach ($line in Get-Content -LiteralPath $Template -Encoding UTF8) {
+            $key = ($line -split '=', 2)[0]
+            if ($line -match '^[a-z_]+=' -and $Settings.Contains($key)) { "$key=$($Settings[$key])" } else { $line }
+        }
+        [IO.File]::WriteAllLines($Destination, [string[]]$lines, (New-Object Text.UTF8Encoding $false))
+    }
+
     function Ensure-Ffmpeg {
         Refresh-ProcessPath
         $ffmpeg = Get-FfmpegExecutable
@@ -268,18 +318,37 @@ param(
         ((Get-Item -LiteralPath $target).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw "The plugin directory is a link. Use its real configuration directory: $target"
     }
-    if (-not $SkipFfmpeg) { Ensure-Ffmpeg }
+    if (-not $SkipFfmpeg) {
+        # The default mpv backend works without FFmpeg, so a failed setup must not block the plugin.
+        try { Ensure-Ffmpeg }
+        catch {
+            Write-Warning "FFmpeg was not set up: $($_.Exception.Message)"
+            Write-Warning 'Videoclip will still be installed. Clips use mpv by default; install FFmpeg later for stream copy or the FFmpeg backend.'
+        }
+    }
     $temporary = Join-Path ([IO.Path]::GetTempPath()) ('videoclip-' + [guid]::NewGuid().ToString('N'))
     $backup = $null
     $stage = $null
     try {
         New-Item -ItemType Directory -Path $temporary | Out-Null
-        $zip = Join-Path $temporary 'videoclip.zip'
+        $release = 'https://github.com/ItsTatsuya/videoclip/releases/latest/download'
+        $zip = Join-Path $temporary 'videoclip-installer.zip'
+        $checksums = Join-Path $temporary 'SHA256SUMS'
         Write-Host 'Downloading Videoclip...'
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/ItsTatsuya/videoclip/archive/refs/heads/master.zip' -OutFile $zip
+        Invoke-WebRequest -UseBasicParsing -Uri "$release/videoclip-installer.zip" -OutFile $zip
+        Invoke-WebRequest -UseBasicParsing -Uri "$release/SHA256SUMS" -OutFile $checksums
+        $expected = $null
+        foreach ($line in Get-Content -LiteralPath $checksums) {
+            $fields = $line.Trim() -split '\s+'
+            if ($fields.Count -eq 2 -and $fields[1].TrimStart('*') -eq 'videoclip-installer.zip') { $expected = $fields[0] }
+        }
+        $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+        if (-not $expected -or $actual -ine $expected) {
+            throw 'The download failed its SHA-256 check. Your installed plugin has not been changed.'
+        }
         Expand-Archive -LiteralPath $zip -DestinationPath $temporary
-        $source = Join-Path $temporary 'videoclip-master'
+        $source = Join-Path $temporary 'videoclip'
         foreach ($required in @('main.lua', 'videoclip/main.lua', 'videoclip/videoclip.lua', 'videoclip/config/default_config.conf')) {
             if (-not (Test-Path -LiteralPath (Join-Path $source $required) -PathType Leaf)) {
                 throw 'The download is incomplete. Your installed plugin has not been changed.'
@@ -293,7 +362,9 @@ param(
         Copy-Item -LiteralPath (Join-Path $source 'videoclip') -Destination $stage -Recurse
         $configFile = Join-Path $options 'videoclip.conf'
         if (-not (Test-Path -LiteralPath $configFile)) {
-            Copy-Item -LiteralPath (Join-Path $source 'videoclip/config/default_config.conf') -Destination $configFile
+            $settings = if (Test-CanPrompt) { Read-InstallSettings } else { @{} }
+            Write-InstallConfig -Template (Join-Path $source 'videoclip/config/default_config.conf') `
+                -Destination $configFile -Settings $settings
         }
         if (Test-Path -LiteralPath $target) {
             $backupRoot = Join-Path $ConfigDir 'videoclip-backups'

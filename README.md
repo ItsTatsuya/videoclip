@@ -11,7 +11,7 @@ Save video and audio clips directly from mpv. Set a start and end time, preview 
 
 **[Open the installation page](https://itstatsuya.github.io/videoclip/)** or paste one command below. You only need [mpv](https://mpv.io/installation/) installed; **Git is not required**.
 
-The installer downloads the plugin archive, creates `scripts` and `script-opts`, and installs a default config only if one does not already exist. On Windows, it also installs FFmpeg if it is missing and adds it to your user `PATH`. Run it as your normal user, then restart mpv.
+The installer downloads the plugin archive, creates `scripts` and `script-opts`, and installs a default config only if one does not already exist. On a fresh install it asks where to save clips, the video format, CPU or GPU encoding, and the video height; press Enter to keep each default. It never asks again or touches an existing config. To skip the questions, add `-Defaults` (PowerShell) or `--defaults` (shell, as `sh -s -- --defaults`). On Windows, it also installs FFmpeg if it is missing and adds it to your user `PATH`. Run it as your normal user, then restart mpv.
 
 ### Windows — PowerShell
 
@@ -33,7 +33,7 @@ For a portable player that cannot be detected, or a custom `--config-dir`, pass 
 curl -fsSL https://itstatsuya.github.io/videoclip/install.sh | sh
 ```
 
-[Read the shell installer](docs/install.sh). It uses `MPV_HOME`, then `XDG_CONFIG_HOME/mpv`, then `~/.config/mpv`. It needs standard `tar` and `curl` tools; no Git or unzip is required.
+[Read the shell installer](docs/install.sh). It uses `MPV_HOME`, then `XDG_CONFIG_HOME/mpv`, then `~/.config/mpv`. It needs standard `tar`, `curl` (or `wget`), and `sha256sum` (or `shasum`) tools; no Git or unzip is required.
 
 For a custom directory:
 
@@ -45,16 +45,16 @@ These installers target standalone mpv. Players that embed mpv may use different
 
 ### Optional tools
 
-- **FFmpeg:** the Windows installer installs FFmpeg and adds it to your user `PATH` when it is missing. On Linux / macOS, install [FFmpeg](https://ffmpeg.org/download.html) and put it on `PATH` to use stream copy or the FFmpeg backend.
+- **FFmpeg:** the Windows installer installs FFmpeg and adds it to your user `PATH` when it is missing. If that fails, it warns and installs Videoclip anyway, since normal clips only need mpv. On Linux / macOS, install [FFmpeg](https://ffmpeg.org/download.html) and put it on `PATH` to use stream copy or the FFmpeg backend.
 - **Uploads:** install cURL and put it on `PATH` if your system does not already provide it.
 - Normal encoding runs mpv as a separate process. On Windows it finds the `mpv.exe` you are running, even if it is not on `PATH`. On Linux / macOS, mpv must be on `PATH` or in `/opt/homebrew/bin`, `/usr/local/bin`, or `~/.local/bin`.
 
 ### Manual ZIP install (optional)
 
-1. Download [the ZIP](https://github.com/ItsTatsuya/videoclip/archive/refs/heads/master.zip) and extract it.
-2. Rename the extracted `videoclip-master` folder to `videoclip` and place it in your mpv `scripts` folder.
+1. Download [`videoclip-installer.zip` from the latest release](https://github.com/ItsTatsuya/videoclip/releases/latest/download/videoclip-installer.zip) and extract it.
+2. Place the extracted `videoclip` folder in your mpv `scripts` folder.
 3. Create `script-opts` alongside `scripts`.
-4. Copy `videoclip/config/default_config.conf` from inside the extracted repository to `script-opts/videoclip.conf`. Keep your existing config if one is already there.
+4. Copy `videoclip/videoclip/config/default_config.conf` to `script-opts/videoclip.conf`. Keep your existing config if one is already there.
 5. Restart mpv and press `c` while a video is loaded.
 
 The one-command installer creates this layout (a manual ZIP or Git install also includes repository files):
@@ -161,7 +161,7 @@ video_encoder=cpu
 
 **Run the same installation command again**, then restart mpv. Your saved preferences stay in `script-opts/videoclip.conf`.
 
-Before replacing an existing plugin, the installer moves it into `videoclip-backups` in your mpv configuration directory. This backup is outside `scripts`, so mpv will not load two copies. Failed downloads leave the installed plugin untouched.
+Before replacing an existing plugin, the installer moves it into `videoclip-backups` in your mpv configuration directory. This backup is outside `scripts`, so mpv will not load two copies. The installers download the latest GitHub release and check it against the release's `SHA256SUMS`. Failed or mismatched downloads leave the installed plugin untouched.
 
 **Existing Git installations:** the installer will not replace a Git checkout. Continue using `git pull --ff-only` inside that checkout, or move the checkout outside `scripts` before using the one-command installer. Keep `script-opts/videoclip.conf` in place to retain preferences.
 
@@ -215,8 +215,12 @@ This fork is based on [Ajatt-Tools/videoclip](https://github.com/Ajatt-Tools/vid
 python tests/installers.py
 ```
 
-These use local archive fixtures and temporary directories to check fresh installs, updates, preference preservation, backups, download failures, and Git checkout protection. PowerShell or shell cases are skipped when their runtime is unavailable.
+These use local archive fixtures and temporary directories to check fresh installs, updates, preference preservation, backups, download failures, checksum mismatches, and Git checkout protection. PowerShell or shell cases are skipped when their runtime is unavailable.
 
-### GitHub Pages
+GitHub Actions runs all of these on every push to `master` and every pull request (`.github/workflows/tests.yml`).
+
+### GitHub Pages and releases
 
 The public landing page and installers live in `docs/`. In repository **Settings → Pages**, publish from **master → /docs**. The `.nojekyll` file enables plain static hosting. Pushing changes to `docs/` updates the site.
+
+The installers install the latest release, not `master`. Pushing a `v*` tag runs `make`, which publishes `videoclip-installer.zip`, `videoclip-installer.tar.gz`, and `SHA256SUMS`. A change to `videoclip/` reaches installer users only after the next tag.

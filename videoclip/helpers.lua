@@ -237,6 +237,7 @@ local WINDOWS_RESERVED = {
 
 this.sanitize_filename = function(name)
     name = this.clean_forbidden_characters(name or "")
+    name = name:gsub("%c+", " ")
     name = this.strip(name)
     name = name:gsub("[%.%s]+$", "")
     if name == "" then
@@ -304,7 +305,21 @@ this.ensure_dir = function(path)
     end
     local result
     if this.is_win() then
-        result = this.subprocess({ "cmd", "/c", "mkdir", path })
+        -- The path goes through the environment so no shell parses &, ^ or %VAR% in it.
+        -- mpv's stdin_data does not reach PowerShell on Windows.
+        local env = utils.get_env_list()
+        table.insert(env, "VIDEOCLIP_MKDIR=" .. path)
+        result = mp.command_native({
+            name = "subprocess",
+            playback_only = false,
+            capture_stdout = true,
+            capture_stderr = true,
+            env = env,
+            args = {
+                "powershell", "-NoProfile", "-NonInteractive", "-Command",
+                "[IO.Directory]::CreateDirectory($env:VIDEOCLIP_MKDIR) | Out-Null",
+            },
+        })
     else
         result = this.subprocess({ "mkdir", "-p", path })
     end
@@ -451,6 +466,8 @@ this.run_tests = function()
     this.assert_equals(this.repr({ a = 1 }), '{"a":1}')
     this.assert_equals(this.equal({ a = 1 }, { a = 1 }), true)
     this.assert_equals(this.truncate_utf8_bytes('abcdef', 3), 'abc')
+    this.assert_equals(this.sanitize_filename('Ep 1\tPart\r\n2\0'), 'Ep 1 Part 2')
+    this.assert_equals(this.sanitize_filename('\n'), 'clip')
 
     local function greet(greeting, name)
         return greeting .. ", " .. name

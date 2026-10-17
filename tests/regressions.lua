@@ -31,7 +31,7 @@ local original_path = mp.get_property('path')
 mp.set_property('path', '/tmp/changed.mkv')
 timings.start, timings['end'] = 10, 20
 cfg.video_encoder, cfg.use_ffmpeg, cfg.video_height = 'cpu', false, 1080
-jobs[1].callback(true, { status = 1 }, nil)
+jobs[1].callback(true, { status = 1, stderr = 'Could not open encoder before EOF' }, nil)
 assert(#jobs == 2)
 assert(option(jobs[2].args, '-i') == original_path)
 assert(option(jobs[2].args, '-ss') == '1.000')

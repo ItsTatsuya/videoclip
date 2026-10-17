@@ -44,6 +44,29 @@ local function clip_result_failed(ret)
     return ret == nil or ret.status ~= 0 or string.match(ret.stdout or "", "could not open") ~= nil
 end
 
+-- Messages FFmpeg and mpv print when a codec is missing or its device can't start.
+local ENCODER_INIT_ERRORS = {
+    "error while opening encoder",
+    "could not open encoder",
+    "could not initialize encoder",
+    "encoder not found",
+    "unknown encoder",
+}
+
+local function encoder_init_failed(ret)
+    --- Return true when a failed run reports that the video encoder itself could not start.
+    if ret == nil then
+        return false
+    end
+    local output = string.lower((ret.stdout or "") .. "\n" .. (ret.stderr or ""))
+    for _, message in ipairs(ENCODER_INIT_ERRORS) do
+        if output:find(message, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
 local function handle_clip_result(output_file_path, on_complete, ret, err)
     --- Notify the user about encoder completion and run the success callback.
     if ret == nil then
@@ -247,7 +270,7 @@ local function make_encoder()
             if not ok then error(err) end
         end
 
-        mp.msg.info("Executing: %s", table.concat(h.quote_if_necessary(args), " "))
+        mp.msg.info("Executing: " .. table.concat(h.quote_if_necessary(args), " "))
 
         local output_dir_path = utils.split_path(output_file_path)
         if not h.ensure_dir(output_dir_path) then
@@ -258,7 +281,7 @@ local function make_encoder()
         local function run_with_args(index)
             local attempt = attempts[index]
             local process_result = function(_, ret, err)
-                if clip_result_failed(ret) and attempts[index + 1] then
+                if clip_result_failed(ret) and attempts[index + 1] and encoder_init_failed(ret) then
                     if selected_encoder == 'gpu' then this.detected_encoders[backend.name] = nil end
                     local next_encoder = attempts[index + 1].encoder
                     h.notify(next_encoder == 'cpu' and "GPU encoding unavailable, retrying with CPU…"
@@ -343,6 +366,15 @@ local function run_tests()
     h.assert_equals(clip_result_failed({ status = 1, stdout = '', stderr = 'error' }), true)
     h.assert_equals(clip_result_failed({ status = 0, stdout = 'could not open file', stderr = '' }), true)
     h.assert_equals(clip_result_failed({ status = 0, stdout = '', stderr = '' }), false)
+
+    h.assert_equals(encoder_init_failed(nil), false)
+    h.assert_equals(encoder_init_failed({ status = 171, stdout = '', stderr =
+        '[enc:h264_amf @ 0] Error while opening encoder - maybe incorrect parameters' }), true)
+    h.assert_equals(encoder_init_failed({ status = 2, stdout = '[vo/lavc] Could not initialize encoder.', stderr = '' }), true)
+    h.assert_equals(encoder_init_failed({ status = 1, stdout = '', stderr = 'Error opening output files: Encoder not found' }), true)
+    h.assert_equals(encoder_init_failed({ status = 1, stdout = '', stderr =
+        'Error opening output Z:/x.mp4: No such file or directory' }), false)
+    h.assert_equals(encoder_init_failed({ status = 1, stdout = '', stderr = 'No space left on device' }), false)
 end
 
 return {
