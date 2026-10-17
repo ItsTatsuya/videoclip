@@ -102,7 +102,11 @@ this.copy_or_open_url = function(url)
     end
 
     local cb = this.clipboard.copy(url)
-    if not cb or cb.status ~= 0 then
+    if (not cb or cb.status ~= 0) and not url:match('^https?://[^%s]+$') then
+        h.notify_error("Upload did not return a URL. See the console for the response.", "error", 4)
+        mp.msg.error("Upload response: " .. url)
+        return cb or { status = 1 }
+    elseif not cb or cb.status ~= 0 then
         local msg = string.format(
                 "Failed to copy URL to clipboard, trying to open in browser instead. Make sure %s is installed.",
                 this.clipboard.clip_exe

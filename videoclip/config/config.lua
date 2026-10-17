@@ -120,12 +120,13 @@ local function normalize_video_fps(video_fps)
 end
 
 function this.read_config_file()
-    --- Reads the config file and returns a new copy of the config dict.
+    --- Reads the config file and returns a new, validated copy of the config dict.
     local config = defaults.get_default()
     mpopt.read_options(config, NAME)
     if config.video_encoder == 'nvenc' or config.video_encoder == 'amf' or config.video_encoder == 'qsv' then
         config.video_encoder = 'gpu'
     end
+    this.validate_config(config)
     msg.info("Read config file: " .. NAME .. ".conf")
     return config
 end

@@ -161,22 +161,25 @@ this.quote_if_necessary = function(args)
     return ret
 end
 
---- Split a command string into argv-style tokens, honoring double quotes.
+--- Split a command string into argv-style tokens, honoring single and double quotes.
 --- Pure: depends only on the input string.
 --- Examples:
 ---    parse_command_args('curl -F file=@x') → { "curl", "-F", "file=@x" }
 ---    parse_command_args('curl -F "a b"') → { "curl", "-F", "a b" }
+---    parse_command_args("curl -F'file=@%f'") → { "curl", "-Ffile=@%f" }
 ---    parse_command_args('') → {}
 this.parse_command_args = function(cmd_str)
     local args = {}
     local buffer = ""
-    local in_quote = false
+    local quote = nil
 
     for i = 1, #cmd_str do
         local c = cmd_str:sub(i, i)
-        if c == '"' then
-            in_quote = not in_quote
-        elseif c:match("%s") and not in_quote then
+        if c == quote then
+            quote = nil
+        elseif (c == '"' or c == "'") and not quote then
+            quote = c
+        elseif c:match("%s") and not quote then
             if not this.is_empty(buffer) then
                 table.insert(args, buffer)
                 buffer = ""
@@ -191,6 +194,24 @@ this.parse_command_args = function(cmd_str)
     end
 
     return args
+end
+
+--- Turn custom_upload_command into argv for outfile: a leading ~ is expanded, then %f is replaced.
+this.build_upload_command = function(cmd_str, outfile)
+    local args = {}
+    for _, arg in ipairs(this.parse_command_args(cmd_str)) do
+        if arg:sub(1, 1) == '~' then
+            arg = this.expand_path(arg)
+        end
+        table.insert(args, (arg:gsub('%%f', function() return outfile end)))
+    end
+    return args
+end
+
+--- Build a curl -F file field. curl splits unquoted file names at , and ;.
+--- Example: curl_form_file('f', 'a;b.mp4') → 'f=@"a;b.mp4"'
+this.curl_form_file = function(field, path)
+    return field .. '=@"' .. path:gsub('[\\"]', '\\%0') .. '"'
 end
 
 this.query_xdg_user_dir = function(name)

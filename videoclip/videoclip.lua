@@ -60,7 +60,7 @@ local function upload_to_catbox(outfile)
     local args = {
         p.curl_exe, '-s',
         '-F', 'reqtype=fileupload',
-        '-F', 'fileToUpload=@' .. outfile,
+        '-F', h.curl_form_file('fileToUpload', outfile),
         endpoint,
     }
     if config.litterbox then
@@ -86,16 +86,7 @@ end
 local function upload_to_custom(outfile)
     h.notify("Upload to custom destination", "info", 9999)
 
-    local raw_args = h.parse_command_args(config.custom_upload_command)
-    local exec_args = {}
-
-    for _, arg in ipairs(raw_args) do
-        local clean_arg = arg:gsub('%%f', function()
-            return outfile
-        end)
-        table.insert(exec_args, clean_arg)
-    end
-
+    local exec_args = h.build_upload_command(config.custom_upload_command, outfile)
     if #exec_args == 0 then
         h.notify_error("Error: custom_upload_command is empty.", "error", 2)
         return
@@ -445,9 +436,6 @@ pref_menu.keybindings = {
     { key = 'P', fn = function()
         pref_menu:cycle_preset()
     end },
-    { key = 'T', fn = function()
-        pref_menu:cycle_nvenc_tune()
-    end },
     { key = 'Q', fn = function()
         pref_menu:cycle_video_quality()
     end },
@@ -511,8 +499,6 @@ pref_menu.video_bitrates = {
 
 pref_menu.vid_formats = { 'mp4', 'vp9', 'vp8', }
 pref_menu.vid_encoders = { 'cpu', 'gpu' }
-pref_menu.nvenc_presets = { 'p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', }
-pref_menu.nvenc_tunes = { 'hq', 'll', 'ull', 'lossless', }
 pref_menu.video_qualities = { 15, 18, 20, 23, 26, 28, 32, 35, selected = 1, }
 pref_menu.aud_formats = { 'aac', 'opus', 'mp3', }
 pref_menu.litterbox_expirations = { '1h', '12h', '24h', '72h', }
@@ -614,10 +600,6 @@ function pref_menu:toggle_copy_streams()
     self:update()
 end
 
-function pref_menu:nvenc_active()
-    return config.video_format == 'mp4' and config.video_encoder == 'nvenc'
-end
-
 function pref_menu:cycle_video_encoders()
     if config.video_format ~= 'mp4' then
         h.notify_error("Hardware encoding is only available for mp4 (H.264).", "warn", 2)
@@ -629,19 +611,9 @@ function pref_menu:cycle_video_encoders()
 end
 
 function pref_menu:cycle_preset()
-    if self:nvenc_active() then
-        config.nvenc_preset = h.next_in_list(self.nvenc_presets, config.nvenc_preset)
-    elseif config.video_format ~= 'mp4' or config.video_encoder == 'cpu' then
+    if config.video_format ~= 'mp4' or config.video_encoder == 'cpu' then
         config.preset = h.next_in_list(self.preset_list, config.preset)
     end
-    self:update()
-end
-
-function pref_menu:cycle_nvenc_tune()
-    if not self:nvenc_active() then
-        return
-    end
-    config.nvenc_tune = h.next_in_list(self.nvenc_tunes, config.nvenc_tune)
     self:update()
 end
 
@@ -717,10 +689,7 @@ function pref_menu:update()
             if config.video_format == 'mp4' then row('N', 'Encoder', config.video_encoder == 'cpu' and 'CPU' or 'GPU (Auto)') end
             row('Q', 'Quality', config.video_quality)
             osd:hint('Lower quality values give more detail.'):newline()
-            if self:nvenc_active() then
-                row('P', 'NVENC preset', config.nvenc_preset)
-                row('T', 'NVENC tune', config.nvenc_tune)
-            elseif config.video_format ~= 'mp4' or config.video_encoder == 'cpu' then
+            if config.video_format ~= 'mp4' or config.video_encoder == 'cpu' then
                 row('b', 'Bitrate', config.video_bitrate)
                 if config.video_format == 'mp4' then row('P', 'Preset', config.preset) end
             end
@@ -809,7 +778,6 @@ local main = (function()
             main_executed = true
         end
 
-        cfg_mgr.validate_config(config)
         encoder.init(config, main_menu.timings)
         pcall_tests()
         mp.add_key_binding('c', 'videoclip-menu-open', main_menu.open)

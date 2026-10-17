@@ -124,14 +124,8 @@ local function make_mpv_encoder(config, timings)
     end
 
     function pub.set_alive()
-        --- Prefer the running mpv binary; fall back to PATH / mpvnet.
-        local binary = mp.get_property("binary_path")
-        if binary and binary ~= "" then
-            self.alive = true
-            self.player = binary
-            return
-        end
-
+        --- Use mpv, falling back to mpvnet. On Windows, "mpv" also resolves to the running mpv.exe
+        --- because process creation searches the parent's directory before PATH.
         local mpv_version = eutils.result_to_str(h.subprocess({ exec.mpv, '--version' }))
         if mpv_version:match('mpv') ~= nil then
             self.alive = true

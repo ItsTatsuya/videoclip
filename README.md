@@ -47,7 +47,7 @@ These installers target standalone mpv. Players that embed mpv may use different
 
 - **FFmpeg:** the Windows installer installs FFmpeg and adds it to your user `PATH` when it is missing. On Linux / macOS, install [FFmpeg](https://ffmpeg.org/download.html) and put it on `PATH` to use stream copy or the FFmpeg backend.
 - **Uploads:** install cURL and put it on `PATH` if your system does not already provide it.
-- Normal encoding uses the running mpv executable when its `binary_path` property is available. Older mpv versions may need mpv on `PATH`.
+- Normal encoding runs mpv as a separate process. On Windows it finds the `mpv.exe` you are running, even if it is not on `PATH`. On Linux / macOS, mpv must be on `PATH` or in `/opt/homebrew/bin`, `/usr/local/bin`, or `~/.local/bin`.
 
 ### Manual ZIP install (optional)
 

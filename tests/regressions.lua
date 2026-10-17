@@ -181,23 +181,4 @@ platform.copy_or_open_url('<html>502 Bad Gateway</html>')
 platform.copy_or_open_url('https://files.catbox.moe/abc.mp4')
 mp.set_property, platform.clipboard.copy, mp.commandv = old_set, old_copy, old_commandv
 assert(#opened == 1 and opened[1] == 'https://files.catbox.moe/abc.mp4')
-
--- The mpv backend encodes with the running mpv, even when mpv is not on PATH.
-local old_subprocess, old_file_info = h.subprocess, utils.file_info
-h.subprocess = function(args)
-    if args[1] == 'powershell.exe' then return { status = 0, stdout = 'C:\\Apps\\mpv\\mpv.exe\r\n' } end
-    if args[1] == 'C:\\Apps\\mpv\\mpv.com' and args[2] == '--version' then return { status = 0, stdout = 'mpv 0.41.0' } end
-    return { status = 1, stdout = '' }
-end
-utils.file_info = function(path)
-    if path == 'C:\\Apps\\mpv\\mpv.com' then return { is_file = true } end
-    return old_file_info(path)
-end
-local running = require('encoder.mpv').new(fixtures.make_config({}), fixtures.make_timings())
-fixtures.with_properties(running.set_alive, { platform = 'windows', pid = 4242 })
-h.subprocess, utils.file_info = old_subprocess, old_file_info
-mp.set_property('platform', nil)
-mp.set_property('pid', nil)
-assert(running.is_alive())
-assert(running.mkargs_audio('/tmp/out.opus')[1] == 'C:\\Apps\\mpv\\mpv.com')
 print('Regression tests passed.')
