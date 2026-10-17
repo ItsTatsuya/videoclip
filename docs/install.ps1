@@ -50,12 +50,16 @@ param(
     function Get-FfmpegExecutable {
         param([string]$AdditionalRoot)
 
-        $candidates = @()
+        # OnPath is true when PATH already resolves FFmpeg, so the installer leaves PATH alone.
         foreach ($commandName in @('ffmpeg.exe', 'ffmpeg')) {
-            $command = Get-Command $commandName -CommandType Application -ErrorAction SilentlyContinue
-            if ($command) { $candidates += $command.Path }
+            $command = Get-Command $commandName -CommandType Application -ErrorAction SilentlyContinue |
+                Select-Object -First 1
+            if ($command -and (Test-FfmpegExecutable $command.Path)) {
+                return @{ Path = $command.Path; OnPath = $true }
+            }
         }
 
+        $candidates = @()
         $knownPaths = @()
         if ($env:ProgramData) {
             $knownPaths += Join-Path $env:ProgramData 'chocolatey\bin\ffmpeg.exe'
@@ -89,15 +93,30 @@ param(
         if ($env:LOCALAPPDATA) {
             $wingetPackages = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
             if (Test-Path -LiteralPath $wingetPackages -PathType Container) {
-                $candidates += Get-ChildItem -LiteralPath $wingetPackages -Filter 'ffmpeg.exe' -File -Recurse -ErrorAction SilentlyContinue |
+                # Only FFmpeg's own packages; other packages may bundle ffmpeg.exe beside unrelated tools.
+                $candidates += Get-ChildItem -LiteralPath $wingetPackages -Directory -Filter 'Gyan.FFmpeg*' -ErrorAction SilentlyContinue |
+                    Get-ChildItem -Filter 'ffmpeg.exe' -File -Recurse -ErrorAction SilentlyContinue |
                     Select-Object -ExpandProperty FullName
             }
         }
 
         foreach ($candidate in $candidates) {
-            if (Test-FfmpegExecutable $candidate) { return $candidate }
+            if (Test-FfmpegExecutable $candidate) { return @{ Path = $candidate; OnPath = $false } }
         }
         return $null
+    }
+
+    function Test-PersistedPathEntry {
+        param([string]$Directory)
+
+        foreach ($scope in @('User', 'Machine')) {
+            $value = [Environment]::GetEnvironmentVariable('Path', $scope)
+            if (-not $value) { continue }
+            foreach ($entry in $value -split ';') {
+                if (Test-SameInstallerPath ([Environment]::ExpandEnvironmentVariables($entry)) $Directory) { return $true }
+            }
+        }
+        return $false
     }
 
     function Add-FfmpegToUserPath {
@@ -159,6 +178,13 @@ param(
             [Net.ServicePointManager]::SecurityProtocol =
                 [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
             Invoke-WebRequest -UseBasicParsing -Uri $ffmpegArchiveUri -OutFile $zip
+            $checksumFile = Join-Path $temporary 'ffmpeg.zip.sha256'
+            Invoke-WebRequest -UseBasicParsing -Uri "$ffmpegArchiveUri.sha256" -OutFile $checksumFile
+            $expected = ((Get-Content -LiteralPath $checksumFile -Raw).Trim() -split '\s+')[0]
+            $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+            if ($actual -ine $expected) {
+                throw "The FFmpeg download failed its SHA-256 check (expected $expected, got $actual)."
+            }
             New-Item -ItemType Directory -Force -Path $InstallRoot | Out-Null
             Expand-Archive -LiteralPath $zip -DestinationPath $InstallRoot -Force
         } finally {
@@ -205,11 +231,13 @@ param(
         if (-not $ffmpeg) {
             throw 'FFmpeg installation finished without a usable ffmpeg.exe.'
         }
-        Add-FfmpegToUserPath -Directory (Split-Path -Parent $ffmpeg)
-        if (-not (Test-FfmpegExecutable $ffmpeg)) {
-            throw "FFmpeg was found at $ffmpeg but could not be executed."
+        $directory = Split-Path -Parent $ffmpeg.Path
+        if (-not $ffmpeg.OnPath) {
+            Add-FfmpegToUserPath -Directory $directory
+        } elseif (-not (Test-PersistedPathEntry $directory)) {
+            Write-Warning "FFmpeg at $($ffmpeg.Path) is only on this session's PATH. Add $directory to your PATH if mpv cannot find FFmpeg."
         }
-        Write-Host "FFmpeg is ready: $ffmpeg"
+        Write-Host "FFmpeg is ready: $($ffmpeg.Path)"
     }
 
     if (-not $ConfigDir) { $ConfigDir = $env:MPV_HOME }

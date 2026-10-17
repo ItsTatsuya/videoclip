@@ -1,4 +1,5 @@
 """Offline installer integration checks; run with Python 3 from any directory."""
+import hashlib
 import os
 from pathlib import Path
 import shlex
@@ -32,6 +33,60 @@ def shellpath(value):
     if os.name == 'nt' and value[1:3] == ':/':
         return '/' + value[0].lower() + value[2:]
     return value
+
+
+def ffmpeg_checks(powershell, work, script):
+    """FFmpeg setup in an isolated profile: no FFmpeg on PATH, winget unavailable."""
+    home = work / 'ffmpeg home'
+    local = home / 'Local'
+    # Another package's ffmpeg.exe must not be picked up or added to PATH.
+    other = local / 'Microsoft/WinGet/Packages/Other.Tool_8wekyb3d8bbwe/bin'
+    other.mkdir(parents=True)
+    fake = other / 'ffmpeg.exe'
+    source = 'class P { static int Main() { System.Console.WriteLine("ffmpeg version fake"); return 0; } }'
+    run([powershell, '-NoProfile', '-NonInteractive', '-Command',
+         'Add-Type -OutputType ConsoleApplication -OutputAssembly ' + psquote(fake) + ' -TypeDefinition ' + psquote(source)])
+    assert subprocess.run([str(fake), '-version'], capture_output=True, text=True).stdout.startswith('ffmpeg version')
+
+    archive = work / 'ffmpeg.zip'
+    with zipfile.ZipFile(archive, 'w') as zipped:
+        zipped.writestr('ffmpeg-test/bin/readme.txt', 'no binary')
+    system = Path(os.environ['SystemRoot'])
+    env = dict(os.environ, LOCALAPPDATA=str(local), USERPROFILE=str(home), ProgramData=str(home),
+               ProgramFiles=str(home), PATH=os.pathsep.join([str(system / 'System32'),
+               str(system / 'System32/WindowsPowerShell/v1.0')]))
+    env['ProgramFiles(x86)'] = str(home)
+
+    def install(digest):
+        # The installer reloads PATH from the registry, so hide commands instead of trimming PATH.
+        stub = ("function Get-Command { [CmdletBinding()] param([Parameter(Position=0)]$Name, $CommandType) }\n"
+                "function Invoke-WebRequest { param($Uri,$OutFile,[switch]$UseBasicParsing)\n"
+                "  if ($Uri -like '*.sha256') { Set-Content -LiteralPath $OutFile -Value " + psquote(digest) + " }\n"
+                "  else { Copy-Item -LiteralPath " + psquote(archive) + " -Destination $OutFile } }\n")
+        command = stub + '& ' + psquote(script) + ' -ConfigDir ' + psquote(work / 'ffmpeg config')
+        result = subprocess.run([powershell, '-NoProfile', '-NonInteractive', '-Command', command],
+                                capture_output=True, text=True, env=env)
+        assert result.returncode != 0, result.stdout
+        return result.stdout + result.stderr
+
+    # A regression would write the real user PATH, so restore it whatever happens.
+    read_path = "[Environment]::GetEnvironmentVariable('Path', 'User')"
+    user_path = subprocess.run([powershell, '-NoProfile', '-Command', read_path],
+                               capture_output=True, text=True).stdout.rstrip('\r\n')
+    try:
+        output = install('0' * 64)
+        assert 'SHA-256' in output, output
+        assert not (local / 'videoclip/ffmpeg').exists()
+        output = install(hashlib.sha256(archive.read_bytes()).hexdigest())
+        assert 'without a usable ffmpeg.exe' in output, output
+        assert (local / 'videoclip/ffmpeg/ffmpeg-test').is_dir()
+    finally:
+        if subprocess.run([powershell, '-NoProfile', '-Command', read_path],
+                          capture_output=True, text=True).stdout.rstrip('\r\n') != user_path:
+            run([powershell, '-NoProfile', '-Command',
+                 "[Environment]::SetEnvironmentVariable('Path', " + psquote(user_path) + ", 'User')"])
+            raise AssertionError('The installer changed the user PATH; it was restored.')
+    print('PowerShell: FFmpeg checksum and package selection passed.')
 
 
 def main():
@@ -78,6 +133,8 @@ def main():
             install(fail=True)
             assert before == (config / 'scripts/videoclip/main.lua').read_bytes()
             print('PowerShell: fresh install, update, backups, preferences, failed download, Git protection passed.')
+            if os.name == 'nt':
+                ffmpeg_checks(powershell, work, script)
         else:
             print('PowerShell tests skipped: runtime unavailable.')
 
