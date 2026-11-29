@@ -49,6 +49,20 @@ local allowed_audio_formats = {
     mp3 = true,
 }
 
+local allowed_video_formats = {
+    mp4 = true,
+    vp9 = true,
+    vp8 = true,
+}
+
+-- Values litterbox accepts. Anything else would also reach curl -F, where @file attaches a local file.
+local allowed_litterbox_expirations = {
+    ['1h'] = true,
+    ['12h'] = true,
+    ['24h'] = true,
+    ['72h'] = true,
+}
+
 local config_key_order = {
     'video_folder_path',
     'audio_folder_path',
@@ -119,6 +133,31 @@ local function normalize_video_fps(video_fps)
     return numeric_video_fps
 end
 
+local function normalize_number(value, fallback, min, max, integer)
+    --- Return value as a number within [min, max], or fallback when it is not a usable number.
+    --- Examples:
+    ---    normalize_number("23", 23, 0, 63, true) → 23
+    ---    normalize_number("abc", 23, 0, 63, true) → 23
+    ---    normalize_number("99", 23, 0, 63, true) → 23
+    local number = tonumber(value)
+    if number == nil or number ~= number or number < min or number > max then
+        return fallback
+    end
+    if integer and number ~= math.floor(number) then
+        return fallback
+    end
+    return number
+end
+
+local function normalize_dimension(value, fallback)
+    --- A width or height is -2 or -1 (keep aspect ratio) or a positive whole number of pixels.
+    local number = normalize_number(value, fallback, -2, 16384, true)
+    if number == 0 then
+        return fallback
+    end
+    return number
+end
+
 function this.read_config_file()
     --- Reads the config file and returns a new, validated copy of the config dict.
     local config = defaults.get_default()
@@ -146,27 +185,55 @@ function this.save_config_file(config)
         return nil, string.format("Couldn't create %s.", config_dir)
     end
     local config_filepath = utils.join_path(config_dir, string.format('%s.conf', NAME))
-    local handle = io.open(config_filepath, 'w')
-    if handle ~= nil then
-        handle:write(string.format("# Written by %s on %s.\n", NAME, os.date()))
-        local written = {}
-        for _, key in ipairs(config_key_order) do
-            local value = config[key]
-            if value ~= nil and ignore_list[key] == nil then
-                handle:write(string.format('%s=%s\n', key, lua_to_mpv(value)))
-                written[key] = true
-            end
+    local lines = { string.format("# Written by %s on %s.\n", NAME, os.date()) }
+    local written = {}
+    for _, key in ipairs(config_key_order) do
+        local value = config[key]
+        if value ~= nil and ignore_list[key] == nil then
+            table.insert(lines, string.format('%s=%s\n', key, lua_to_mpv(value)))
+            written[key] = true
         end
-        for key, value in pairs(config) do
-            if ignore_list[key] == nil and not written[key] then
-                handle:write(string.format('%s=%s\n', key, lua_to_mpv(value)))
-            end
-        end
-        handle:close()
-        return "Settings saved.", nil
-    else
-        return nil, string.format("Couldn't open %s.", config_filepath)
     end
+    local extra_keys = {}
+    for key in pairs(config) do
+        if ignore_list[key] == nil and not written[key] then
+            table.insert(extra_keys, key)
+        end
+    end
+    table.sort(extra_keys)
+    for _, key in ipairs(extra_keys) do
+        table.insert(lines, string.format('%s=%s\n', key, lua_to_mpv(config[key])))
+    end
+
+    -- Write a temporary file first, so a failed write never leaves a truncated config behind.
+    local temporary = config_filepath .. '.tmp'
+    local handle = io.open(temporary, 'w')
+    if handle == nil then
+        return nil, string.format("Couldn't open %s.", temporary)
+    end
+    local ok = handle:write(table.concat(lines))
+    ok = handle:close() and ok
+    if not ok then
+        os.remove(temporary)
+        return nil, string.format("Couldn't write %s.", temporary)
+    end
+    -- Windows cannot rename onto an existing file, so the old config is moved aside first.
+    local backup = config_filepath .. '.bak'
+    local had_config = utils.file_info(config_filepath) ~= nil
+    if had_config then
+        os.remove(backup)
+        if not os.rename(config_filepath, backup) then
+            os.remove(temporary)
+            return nil, string.format("Couldn't replace %s.", config_filepath)
+        end
+    end
+    if not os.rename(temporary, config_filepath) then
+        if had_config then os.rename(backup, config_filepath) end
+        os.remove(temporary)
+        return nil, string.format("Couldn't replace %s.", config_filepath)
+    end
+    if had_config then os.remove(backup) end
+    return "Settings saved.", nil
 end
 
 function this.set_encoding_settings(config)
@@ -239,6 +306,21 @@ function this.validate_config(config)
         config.audio_format = 'opus'
     end
 
+    if not allowed_video_formats[config.video_format] then
+        config.video_format = 'mp4'
+    end
+
+    if not allowed_litterbox_expirations[config.litterbox_expire] then
+        config.litterbox_expire = '72h'
+    end
+
+    config.video_quality = normalize_number(config.video_quality, 23, 0, 63, true)
+    config.video_width = normalize_dimension(config.video_width, -2)
+    config.video_height = normalize_dimension(config.video_height, 480)
+    config.font_size = normalize_number(config.font_size, 24, 4, 200, false)
+    config.osd_align = normalize_number(config.osd_align, 7, 1, 9, true)
+    config.osd_outline = normalize_number(config.osd_outline, 1.5, 0, 20, false)
+
     if config.video_encoder ~= 'cpu' and config.video_format ~= 'mp4' then
         config.video_encoder = 'cpu'
     end
@@ -305,6 +387,23 @@ function this.run_tests()
     -- Preset validation.
     test_config_field('preset', 'slow', 'slow')
     test_config_field('preset', 'insane', 'faster')
+    -- Values that reach command lines are limited to known choices.
+    test_config_field('litterbox_expire', '24h', '24h')
+    test_config_field('litterbox_expire', '@/etc/passwd', '72h')
+    test_config_field('video_format', 'vp9', 'vp9')
+    test_config_field('video_format', 'mp5', 'mp4')
+    test_config_field('video_quality', '18', 18)
+    test_config_field('video_quality', '18.5', 23)
+    test_config_field('video_quality', '9999', 23)
+    test_config_field('video_quality', 'best', 23)
+    test_config_field('video_width', '1280', 1280)
+    test_config_field('video_width', '0', -2)
+    test_config_field('video_width', 'wide', -2)
+    test_config_field('video_height', '-1', -1)
+    test_config_field('video_height', '-7', 480)
+    test_config_field('osd_align', '5', 5)
+    test_config_field('osd_align', '10', 7)
+    test_config_field('font_size', 'big', 24)
 
     -- Codec/extension derivation for each supported format pair.
     test_encoding_settings('mp4', 'libx264', '.mp4')

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -236,11 +237,30 @@ def main():
             install(checksums=bad_sums)
             assert (config / 'scripts/videoclip/main.lua').read_text() == '-- installed copy\n'
             (config / 'scripts/videoclip/main.lua').write_bytes(before)
+            # Repeated updates keep only the newest three backups.
+            for _ in range(4):
+                install()
+            assert len([p for p in (config / 'videoclip-backups').iterdir() if p.is_dir()]) == 3
             # A Git-managed install must remain untouched.
             (config / 'scripts/videoclip/.git').mkdir()
             install(fail=True)
             assert before == (config / 'scripts/videoclip/main.lua').read_bytes()
-            print('PowerShell: fresh install, update, backups, preferences, failed download, checksum, Git protection passed.')
+
+            # A relative -ConfigDir follows PowerShell's current location; -Uninstall keeps preferences.
+            # LOCALAPPDATA points into the work folder so a real portable FFmpeg is never touched.
+            env = dict(os.environ, LOCALAPPDATA=str(work / 'uninstall local'))
+            portable = work / 'uninstall local/videoclip/ffmpeg'
+            portable.mkdir(parents=True)
+            relative = "Set-Location -LiteralPath " + psquote(work) + "\n& " + psquote(script) + " -ConfigDir 'PS relative'"
+            run([powershell, '-NoProfile', '-NonInteractive', '-Command',
+                 "$ErrorActionPreference='Stop'\n" + release_stub(archive, sums) + relative + ' -SkipFfmpeg'], env=env)
+            verify(work / 'PS relative')
+            run([powershell, '-NoProfile', '-NonInteractive', '-Command', relative + ' -Uninstall'], env=env)
+            assert not (work / 'PS relative/scripts/videoclip').exists()
+            assert (work / 'PS relative/script-opts/videoclip.conf').is_file()
+            assert not portable.exists()
+            print('PowerShell: fresh install, update, backup pruning, preferences, failed download, checksum, '
+                  'Git protection, relative -ConfigDir and uninstall passed.')
             if os.name == 'nt':
                 prompt_checks(powershell, work, script, archive, sums)
                 ffmpeg_checks(powershell, work, script, archive, sums)
@@ -288,10 +308,26 @@ def main():
             curl.write_text('#!/bin/sh\nexit 22\n')
             run([shell, '--noprofile', '--norc'], input=prefix + 'if ' + command + '; then exit 1; fi')
             assert before == (config / 'scripts/videoclip/main.lua').read_bytes()
+            serve(sums)
+            # Repeated updates keep only the newest three backups (ls -t needs distinct timestamps).
+            for _ in range(4):
+                time.sleep(1.1)
+                run([shell, '--noprofile', '--norc'], input=prefix + command)
+            assert len([p for p in (config / 'videoclip-backups').iterdir() if p.is_dir()]) == 3
+            # The plugin folder gets normal permissions, not mktemp's 0700.
+            if os.name != 'nt':
+                assert (config / 'scripts/videoclip').stat().st_mode & 0o055 == 0o055
+            uninstall = 'sh ' + shlex.quote(shellpath(ROOT / 'docs/install.sh')) + ' --uninstall ' + shlex.quote(shellpath(config))
+            run([shell, '--noprofile', '--norc'], input=prefix + uninstall)
+            assert not (config / 'scripts/videoclip').exists() and not (config / 'videoclip-backups').exists()
+            assert settings.read_text() == '# preserved\n'
+            run([shell, '--noprofile', '--norc'], input=prefix + command)
+            before = (config / 'scripts/videoclip/main.lua').read_bytes()
             (config / 'scripts/videoclip/.git').mkdir()
             run([shell, '--noprofile', '--norc'], input=prefix + 'if ' + command + '; then exit 1; fi')
             assert before == (config / 'scripts/videoclip/main.lua').read_bytes()
-            print('Shell: fresh install, update, backups, preferences, failed download, checksum, Git protection passed.')
+            print('Shell: fresh install, update, backup pruning, permissions, uninstall, preferences, '
+                  'failed download, checksum, Git protection passed.')
         else:
             print('Shell tests skipped: runtime unavailable.')
 

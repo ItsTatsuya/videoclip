@@ -10,7 +10,8 @@ local utils = require('mp.utils')
 local h = require('helpers')
 local mpv_encoder = require('encoder.mpv')
 local ffmpeg_encoder = require('encoder.ffmpeg')
-local fixtures = require('test_fixtures') -- loaded so videoclip tests can run inside real mpv.
+-- Test fixtures load on first use, so normal playback never loads test code.
+local fixtures = setmetatable({}, { __index = function(_, key) return require('test_fixtures')[key] end })
 
 --- Expand a filename template by substituting the available tags.
 --- Available tags: %n = filename, %t = title, %s = start, %e = end, %d = duration,
@@ -18,12 +19,22 @@ local fixtures = require('test_fixtures') -- loaded so videoclip tests can run i
 ---                 %P = am/pm, %N = minutes, %S = seconds.
 --- Examples:
 ---    expand_filename_template('%n_%s-%e', 'video', 'video', {start=0, ['end']=1}, os.date('*t'))
+local MAX_FILENAME_BYTES = 200
+
 local function expand_filename_template(template, filename, title, timings, date)
     local twelve = h.twelve_hour(date.hour)
+    -- Only the filename and title are shortened, so a long name never cuts off the timestamps.
+    local _, name_tags = template:gsub('%%[nt]', '')
+    if name_tags > 0 then
+        local fixed = #template:gsub('%%[nt]', ''):gsub('%%.', '00h00m00s000ms')
+        local budget = math.max(8, math.floor((MAX_FILENAME_BYTES - fixed) / name_tags))
+        filename = h.truncate_utf8_bytes(filename, budget)
+        title = h.truncate_utf8_bytes(title, budget)
+    end
     -- Expand tags in one pass so tag-like text inside substituted values stays literal.
     local substitutions = {
-        n = h.truncate_utf8_bytes(filename, 200),
-        t = h.truncate_utf8_bytes(title, 200),
+        n = filename,
+        t = title,
         s = h.human_readable_time(timings['start']),
         e = h.human_readable_time(timings['end']),
         d = h.human_readable_time(timings['end'] - timings['start']),
@@ -138,16 +149,13 @@ local function make_encoder()
         return this.config.use_ffmpeg or this.config.copy_streams
     end
 
-    local function mk_output_args(backend, clip_type)
-        --- Build the output path and encoder arguments for the given clip type.
+    local function mk_output_path(backend, clip_type)
+        --- Build a free output path for the given clip type.
         local clip_filename_noext = construct_output_filename_noext()
         if clip_type == 'video' then
-            local output_path = backend.mk_out_path_video(clip_filename_noext)
-            return output_path, backend.mkargs_video(output_path)
-        else
-            local output_path = backend.mk_out_path_audio(clip_filename_noext)
-            return output_path, backend.mkargs_audio(output_path)
+            return h.unique_path(backend.mk_out_path_video(clip_filename_noext))
         end
+        return h.unique_path(backend.mk_out_path_audio(clip_filename_noext))
     end
 
     ------------------------------------------------------------
@@ -165,23 +173,44 @@ local function make_encoder()
         return this.busy == true
     end
 
+    function pub.elapsed()
+        --- Return the whole seconds spent on the current encode, or nil when idle.
+        if not this.busy or not this.encode_started_at then
+            return nil
+        end
+        return os.time() - this.encode_started_at
+    end
+
+    function pub.on_busy_change(callback)
+        --- Register a function called with true/false whenever an encode starts or ends.
+        this.on_busy_change = callback
+    end
+
+    local function set_busy(busy)
+        this.busy = busy
+        if this.on_busy_change then
+            this.on_busy_change(busy)
+        end
+    end
+
     local function stop_progress()
-        this.busy = false
         if this.progress_timer then
             this.progress_timer:kill()
             this.progress_timer = nil
         end
+        set_busy(false)
     end
 
     local function start_progress(output_file_path)
-        this.busy = true
         this.encode_started_at = os.time()
         if this.progress_timer then
             this.progress_timer:kill()
         end
+        set_busy(true)
+        local _, output_name = utils.split_path(output_file_path)
         local function tick()
             local elapsed = os.time() - this.encode_started_at
-            h.notify(string.format("Encoding… %ds  %s", elapsed, output_file_path), "info", 2)
+            h.notify(string.format("Encoding %s  ·  %ds", output_name, elapsed), "info", 2)
         end
         tick()
         this.progress_timer = mp.add_periodic_timer(1, tick)
@@ -232,8 +261,7 @@ local function make_encoder()
         end
 
         local backend = pub.active_backend()
-        local output_file_path = select(1, mk_output_args(backend, clip_type))
-        output_file_path = h.unique_path(output_file_path)
+        local output_file_path = mk_output_path(backend, clip_type)
         local args
         if clip_type == 'video' then
             args = backend.mkargs_video(output_file_path)
@@ -270,8 +298,6 @@ local function make_encoder()
             if not ok then error(err) end
         end
 
-        mp.msg.info("Executing: " .. table.concat(h.quote_if_necessary(args), " "))
-
         local output_dir_path = utils.split_path(output_file_path)
         if not h.ensure_dir(output_dir_path) then
             h.notify_error(string.format("Error: could not create folder %s.", output_dir_path), "error", 5)
@@ -280,6 +306,7 @@ local function make_encoder()
 
         local function run_with_args(index)
             local attempt = attempts[index]
+            mp.msg.info("Executing: " .. table.concat(h.quote_if_necessary(attempt.args), " "))
             local process_result = function(_, ret, err)
                 if clip_result_failed(ret) and attempts[index + 1] and encoder_init_failed(ret) then
                     if selected_encoder == 'gpu' then this.detected_encoders[backend.name] = nil end
@@ -347,6 +374,13 @@ local function run_tests()
     h.assert_equals(expand_filename_template('%n', '100%d clip', 'title', timings, fixed_date), '100%d clip')
     h.assert_equals(expand_filename_template('%t', 'file', '100%d title', timings, fixed_date), '100%d title')
     h.assert_equals(expand_filename_template('%x_%%', 'file', 'title', timings, fixed_date), '%x_%%')
+    -- A very long name is shortened so the timestamps survive the 200-byte limit.
+    local long_name = string.rep('a', 400)
+    local expanded = expand_filename_template('%n_%s-%e', long_name, long_name, timings, fixed_date)
+    assert(#expanded <= MAX_FILENAME_BYTES, #expanded)
+    assert(expanded:sub(-24) == '_00m01s500ms-00m04s250ms', expanded:sub(-24))
+    expanded = expand_filename_template('%n %t %s', long_name, long_name, timings, fixed_date)
+    assert(#expanded <= MAX_FILENAME_BYTES and expanded:sub(-12) == ' 00m01s500ms', expanded)
 
     local test_encoder = make_encoder()
 

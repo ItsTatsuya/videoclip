@@ -27,16 +27,6 @@ function this.contains(args, expected)
     return false
 end
 
-function this.index_of(args, expected)
-    --- Return the one-based index of expected in args, or nil when absent.
-    for i, arg in ipairs(args) do
-        if arg == expected then
-            return i
-        end
-    end
-    return nil
-end
-
 function this.concat(...)
     --- Concatenate multiple argument arrays into one flat list for exact comparison.
     local result = {}

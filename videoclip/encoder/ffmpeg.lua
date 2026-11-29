@@ -9,7 +9,8 @@ local mp = require('mp')
 local h = require('helpers')
 local eutils = require('encoder.utils')
 local exec = require('encoder.executables')
-local fixtures = require('test_fixtures') -- loaded so videoclip tests can run inside real mpv.
+-- Test fixtures load on first use, so normal playback never loads test code.
+local fixtures = setmetatable({}, { __index = function(_, key) return require('test_fixtures')[key] end })
 local NAME = "ffmpeg_encoder"
 
 local function make_ffmpeg_encoder(config, timings)
@@ -34,24 +35,48 @@ local function make_ffmpeg_encoder(config, timings)
         }
     end
 
+    function self.track_inputs()
+        --- Return the extra input files for selected external tracks (e.g. --audio-file),
+        --- and the ffmpeg input index that holds each track type.
+        local files, index = {}, { video = 0, audio = 0 }
+        for _, track_type in ipairs({ 'video', 'audio' }) do
+            local file = eutils.current_track_external_file(track_type)
+            if file then
+                table.insert(files, file)
+                index[track_type] = #files
+            end
+        end
+        return files, index
+    end
+
     function self.prepend_input_args(...)
-        --- Return the shared ffmpeg input prefix: seek range + source path + extra args.
-        return self.prepend_common_args(
-                '-ss', eutils.toms(self.timings['start']),
-                '-to', eutils.toms(self.timings['end']),
-                '-i', mp.get_property('path'),
-                ...
-        )
+        --- Return the shared ffmpeg input prefix: seek range + source path (+ external track files) + extra args.
+        local args = self.prepend_common_args()
+        local inputs = { mp.get_property('path') }
+        for _, file in ipairs((self.track_inputs())) do
+            table.insert(inputs, file)
+        end
+        for _, input in ipairs(inputs) do
+            for _, arg in ipairs({ '-ss', eutils.toms(self.timings['start']), '-to', eutils.toms(self.timings['end']), '-i', input }) do
+                table.insert(args, arg)
+            end
+        end
+        for i = 1, select('#', ...) do
+            table.insert(args, (select(i, ...)))
+        end
+        return args
     end
 
     function self.selected_video_map()
         --- Return an ffmpeg -map value for the currently selected video stream.
-        return eutils.ffmpeg_stream_map('video', '0:v:0')
+        local _, index = self.track_inputs()
+        return eutils.ffmpeg_stream_map('video', '0:v:0', index.video)
     end
 
     function self.selected_audio_map()
         --- Return an ffmpeg -map value for the currently selected audio stream.
-        return eutils.ffmpeg_stream_map('audio', '0:a:0?')
+        local _, index = self.track_inputs()
+        return eutils.ffmpeg_stream_map('audio', '0:a:0?', index.audio)
     end
 
     function self.audio_disabled()
@@ -151,7 +176,7 @@ local function make_ffmpeg_encoder(config, timings)
             table.insert(args, '-movflags')
             table.insert(args, '+faststart')
         end
-        table.insert(args, out_clip_path)
+        table.insert(args, h.option_safe_path(out_clip_path))
         return args
     end
 
@@ -173,7 +198,7 @@ local function make_ffmpeg_encoder(config, timings)
             table.insert(args, '-movflags')
             table.insert(args, '+faststart')
         end
-        table.insert(args, out_clip_path)
+        table.insert(args, h.option_safe_path(out_clip_path))
         return args
     end
 
@@ -189,7 +214,7 @@ local function make_ffmpeg_encoder(config, timings)
                 '-map_metadata', '-1',
                 '-map_chapters', '-1'
         )
-        table.insert(args, out_clip_path)
+        table.insert(args, h.option_safe_path(out_clip_path))
         return args
     end
 
@@ -204,7 +229,7 @@ local function make_ffmpeg_encoder(config, timings)
                 '-map_chapters', '-1'
         )
         args = self.append_audio_reencode_args(args)
-        table.insert(args, out_clip_path)
+        table.insert(args, h.option_safe_path(out_clip_path))
         return args
     end
 

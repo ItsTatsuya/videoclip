@@ -9,7 +9,8 @@ local mp = require('mp')
 local h = require('helpers')
 local eutils = require('encoder.utils')
 local exec = require('encoder.executables')
-local fixtures = require('test_fixtures') -- loaded so videoclip tests can run inside real mpv.
+-- Test fixtures load on first use, so normal playback never loads test code.
+local fixtures = setmetatable({}, { __index = function(_, key) return require('test_fixtures')[key] end })
 
 local HDR_TO_SDR_TONE_MAPPING = 'bt.2390'
 local SDR_TRANSFER_CHARACTERISTICS = 'bt.1886'
@@ -31,7 +32,7 @@ local function make_mpv_encoder(config, timings)
         --- Return the shared mpv command prefix plus extra arguments.
         return {
             self.player,
-            mp.get_property('path'),
+            h.option_safe_path(mp.get_property('path')),
             '--loop-file=no',
             '--keep-open=no',
             '--no-ocopy-metadata',
