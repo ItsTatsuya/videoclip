@@ -36,29 +36,44 @@ this.is_mac = function()
     return false
 end
 
+--- Escape text for ASS so braces and backslashes are shown literally.
+--- A zero-width no-break space after each backslash stops libass from reading it as a tag.
 this.ass_escape = function(str)
     if str == nil then
         return ""
     end
     str = tostring(str)
-    str = str:gsub('\\', '\\\\')
+    str = str:gsub('\\', '\\\239\187\191')
     str = str:gsub('{', '\\{')
-    str = str:gsub('\n', '\\N')
+    str = str:gsub('}', '\\}')
+    str = str:gsub('\r?\n', '\\N')
     return str
+end
+
+-- OSD message colors (ASS uses BGR order).
+local NOTIFY_COLORS = {
+    info = '&HF0E6E6&',
+    warn = '&H7AC9F5&',
+    error = '&H9A8BF2&',
+}
+
+local function show_message(message, color, duration)
+    mp.osd_message(ass_start .. "{\\fs12\\bord1.2\\shad0\\3c&H241B1B&\\1c" .. color .. "}"
+            .. this.ass_escape(message), duration)
 end
 
 this.notify = function(message, level, duration)
     level = level or 'info'
     duration = duration or 1
     mp.msg[level](message)
-    mp.osd_message(ass_start .. "{\\fs12}{\\bord0.75}" .. this.ass_escape(message), duration)
+    show_message(message, NOTIFY_COLORS[level] or NOTIFY_COLORS.info, duration)
 end
 
 this.notify_error = function(message, level, duration)
     level = level or 'error'
     duration = duration or 1
     mp.msg[level](message)
-    mp.osd_message(ass_start .. "{\\fs12}{\\bord0.75}{\\c&H7171f8&}" .. this.ass_escape(message), duration)
+    show_message(message, level == 'warn' and NOTIFY_COLORS.warn or NOTIFY_COLORS.error, duration)
 end
 
 this.subprocess = function(args, stdin)
@@ -133,12 +148,14 @@ this.human_readable_time = function(seconds)
         return 'empty'
     end
 
+    -- Round to the nearest millisecond, matching the cut points from format_timestamp.
+    local ms_total = math.floor(seconds * 1000 + 0.5)
     local parts = {}
 
-    parts.h = math.floor(seconds / 3600)
-    parts.m = math.floor(seconds / 60) % 60
-    parts.s = math.floor(seconds % 60)
-    parts.ms = math.floor((seconds * 1000) % 1000)
+    parts.h = math.floor(ms_total / 3600000)
+    parts.m = math.floor(ms_total / 60000) % 60
+    parts.s = math.floor(ms_total / 1000) % 60
+    parts.ms = ms_total % 1000
 
     local ret = string.format("%02dm%02ds%03dms", parts.m, parts.s, parts.ms)
 
@@ -196,22 +213,36 @@ this.parse_command_args = function(cmd_str)
     return args
 end
 
+--- Quote a path for a curl -F value. curl splits unquoted file names at , and ;
+--- and unescapes backslashes inside quotes, so both " and \ are escaped.
+local function curl_quote(path)
+    return '"' .. path:gsub('[\\"]', '\\%0') .. '"'
+end
+
+--- Build a curl -F file field.
+--- Example: curl_form_file('f', 'a;b.mp4') → 'f=@"a;b.mp4"'
+this.curl_form_file = function(field, path)
+    return field .. '=@' .. curl_quote(path)
+end
+
 --- Turn custom_upload_command into argv for outfile: a leading ~ is expanded, then %f is replaced.
+--- A curl form field ending in =@%f or =<%f gets a quoted path, so names with , ; " or \ survive.
 this.build_upload_command = function(cmd_str, outfile)
     local args = {}
     for _, arg in ipairs(this.parse_command_args(cmd_str)) do
         if arg:sub(1, 1) == '~' then
             arg = this.expand_path(arg)
         end
-        table.insert(args, (arg:gsub('%%f', function() return outfile end)))
+        local function path() return outfile end
+        local prefix, op = arg:match('^(.*=)([@<])%%f$')
+        if prefix then
+            arg = prefix:gsub('%%f', path) .. op .. curl_quote(outfile)
+        else
+            arg = arg:gsub('%%f', path)
+        end
+        table.insert(args, arg)
     end
     return args
-end
-
---- Build a curl -F file field. curl splits unquoted file names at , and ;.
---- Example: curl_form_file('f', 'a;b.mp4') → 'f=@"a;b.mp4"'
-this.curl_form_file = function(field, path)
-    return field .. '=@"' .. path:gsub('[\\"]', '\\%0') .. '"'
 end
 
 this.query_xdg_user_dir = function(name)
@@ -225,6 +256,24 @@ end
 this.query_user_home_dir = function()
     --- "USERPROFILE" is used on ReactOS and other Windows-like systems.
     return os.getenv("HOME") or os.getenv("USERPROFILE") or "."
+end
+
+--- Return an absolute path to a Windows system tool when it exists, else its bare name.
+--- A bare name lets Windows search the current folder first, which anyone could write to.
+this.windows_system_tool = function(relative, name)
+    local root = os.getenv("SystemRoot") or os.getenv("windir")
+    if root then
+        local path = utils.join_path(root, relative)
+        local info = utils.file_info(path)
+        if info and info.is_file then
+            return path
+        end
+    end
+    return name
+end
+
+this.powershell_exe = function()
+    return this.windows_system_tool("System32\\WindowsPowerShell\\v1.0\\powershell.exe", "powershell.exe")
 end
 
 local WINDOWS_RESERVED = {
@@ -261,23 +310,13 @@ this.next_in_list = function(list, current)
     return list[selected + 1] or list[1]
 end
 
-this.absolute_media_path = function(path)
-    if not path or path == "" then
-        return nil
-    end
-    if path:match("://") then
-        return path
-    end
-    if this.is_win() then
-        if path:match("^%a:[/\\]") or path:match("^\\\\") then
-            return path
-        end
-    elseif path:match("^/") then
-        return path
-    end
-    local pwd = mp.get_property("working-directory")
-    if pwd and pwd ~= "" then
-        return utils.join_path(pwd, path)
+--- Keep a relative path that starts with "-" from being read as a command-line option.
+--- Examples:
+---    option_safe_path('-clip.mkv') → './-clip.mkv'
+---    option_safe_path('/tmp/a.mkv') → '/tmp/a.mkv'
+this.option_safe_path = function(path)
+    if type(path) == 'string' and path:sub(1, 1) == '-' and path ~= '-' then
+        return './' .. path
     end
     return path
 end
@@ -316,12 +355,12 @@ this.ensure_dir = function(path)
             capture_stderr = true,
             env = env,
             args = {
-                "powershell", "-NoProfile", "-NonInteractive", "-Command",
+                this.powershell_exe(), "-NoProfile", "-NonInteractive", "-Command",
                 "[IO.Directory]::CreateDirectory($env:VIDEOCLIP_MKDIR) | Out-Null",
             },
         })
     else
-        result = this.subprocess({ "mkdir", "-p", path })
+        result = this.subprocess({ "mkdir", "-p", "--", path })
     end
     info = utils.file_info(path)
     return info ~= nil and info.is_dir == true and result ~= nil
@@ -338,12 +377,15 @@ this.unique_path = function(path)
     end
     local i = 2
     local candidate = path
-    while utils.file_info(candidate) do
+    while utils.file_info(candidate) and i <= 9999 do
         candidate = utils.join_path(dir, stem .. "-" .. i .. ext)
         i = i + 1
-        if i > 999 then
-            break
-        end
+    end
+    -- Never hand back a path that exists: the encoders overwrite their output.
+    local salt = os.time()
+    while utils.file_info(candidate) do
+        candidate = utils.join_path(dir, string.format("%s-%d%s", stem, salt, ext))
+        salt = salt + 1
     end
     return candidate
 end
@@ -405,9 +447,8 @@ this.truncate_utf8_bytes = function(s, max_bytes)
             char_len = 3
         elseif b >= 0xF0 and b <= 0xF4 then
             char_len = 4
-        else
-            break
         end
+        -- Any other byte is invalid as a lead byte; it counts as one byte so the rest of the text is kept.
 
         if idx - 1 + char_len > max_bytes then
             break
@@ -461,11 +502,25 @@ this.run_tests = function()
 
     this.assert_equals(this.human_readable_time(-1), 'empty')
     this.assert_equals(this.human_readable_time(61.234), '01m01s234ms')
+    this.assert_equals(this.human_readable_time(4.35), '00m04s350ms')
+    this.assert_equals(this.human_readable_time(3725.5), '1h02m05s500ms')
+    this.assert_equals(this.human_readable_time(59.9999), '01m00s000ms')
     this.assert_equals(this.clean_forbidden_characters('a:b?c'), 'a.b.c')
     this.assert_equals(this.repr({ a = 1 }), utils.format_json({ a = 1 }))
     this.assert_equals(this.repr({ a = 1 }), '{"a":1}')
     this.assert_equals(this.equal({ a = 1 }, { a = 1 }), true)
     this.assert_equals(this.truncate_utf8_bytes('abcdef', 3), 'abc')
+    -- Multibyte characters are never split.
+    this.assert_equals(this.truncate_utf8_bytes('a\227\129\130\227\129\132', 5), 'a\227\129\130')
+    this.assert_equals(this.truncate_utf8_bytes('a\227\129\130\227\129\132', 3), 'a')
+    -- An invalid byte does not cut off the rest of the text.
+    this.assert_equals(this.truncate_utf8_bytes('a\255bcdef', 4), 'a\255bc')
+    this.assert_equals(this.sanitize_filename('con.mp4'), '_con.mp4')
+    this.assert_equals(this.sanitize_filename('LPT1'), '_LPT1')
+    this.assert_equals(this.sanitize_filename('a<b>:c. '), 'a.b.c')
+    this.assert_equals(this.option_safe_path('-x.mkv'), './-x.mkv')
+    this.assert_equals(this.option_safe_path('/x.mkv'), '/x.mkv')
+    this.assert_equals(this.ass_escape('a{b}\\c'), 'a\\{b\\}\\\239\187\191c')
     this.assert_equals(this.sanitize_filename('Ep 1\tPart\r\n2\0'), 'Ep 1 Part 2')
     this.assert_equals(this.sanitize_filename('\n'), 'clip')
 

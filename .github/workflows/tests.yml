@@ -14,7 +14,7 @@ jobs:
       matrix:
         lua: [lua5.1, luajit]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: sudo apt-get update && sudo apt-get install -y ${{ matrix.lua }}
       - run: ${{ matrix.lua }} tests/run.lua
       - run: ${{ matrix.lua }} tests/hardware_encoding.lua
@@ -27,14 +27,14 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: python tests/installers.py
 
   release-build:
     name: "Release build"
     runs-on: "ubuntu-latest"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: make BRANCH=HEAD VERSION=ci
       - name: "Installer archive matches its checksum"
         working-directory: .github/RELEASE

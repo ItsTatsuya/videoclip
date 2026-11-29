@@ -14,9 +14,8 @@ this.get_default = function()
         -- ~ and ~~ are expanded (e.g. ~/Videos).
         video_folder_path = p.default_video_folder,
         audio_folder_path = p.default_audio_folder,
-        -- The range of the CRF scale is 0–51, where 0 is lossless,
-        -- 23 is the default, and 51 is worst quality possible.
-        -- Insane values like 9999 still work but produce the worst quality.
+        -- The range of the CRF scale is 0–51 for H.264 (0–63 for WebM), where 0 is lossless,
+        -- 23 is the default, and higher values give lower quality. Values outside 0–63 fall back to 23.
         video_quality = 23,
         -- Use the slowest preset that you have patience for.
         -- https://trac.ffmpeg.org/wiki/Encode/H.264
@@ -47,7 +46,8 @@ this.get_default = function()
         litterbox_expire = '72h', -- 1h, 12h, 24h, 72h
         sub_font = 'Noto Sans CJK JP',
 
-        -- Custom upload command. %f will be replaced with the file path.
+        -- Custom upload command. %f will be replaced with the file path
+        -- (quoted automatically in a curl form field such as file=@%f).
         -- Example for 0x0.st: curl -F'file=@%f' https://0x0.st
         custom_upload_command = '',
 

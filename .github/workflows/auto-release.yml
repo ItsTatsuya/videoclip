@@ -6,8 +6,33 @@ on:
       - "v*"
 
 jobs:
+  # A release is published only after the same checks as the tests workflow pass on the tag.
+  lua-tests:
+    name: "Lua tests"
+    runs-on: "ubuntu-latest"
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update && sudo apt-get install -y lua5.1
+      - run: lua5.1 tests/run.lua
+      - run: lua5.1 tests/hardware_encoding.lua
+
+  installer-tests:
+    name: "Installer tests (${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python tests/installers.py
+
   tagged-release:
     name: "Tagged Release"
+    needs: [lua-tests, installer-tests]
     runs-on: "ubuntu-latest"
     permissions:
       contents: write
@@ -15,7 +40,7 @@ jobs:
     steps:
       # This checks out the new tag, not the master branch. E.g. 'refs/tags/v1.2.3'
       - name: Check out the repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
 
@@ -24,8 +49,12 @@ jobs:
         run: |
           make BRANCH=HEAD VERSION="${{github.ref_name}}"
 
+      - name: "Installer archive matches its checksum"
+        working-directory: .github/RELEASE
+        run: sha256sum -c SHA256SUMS
+
       - name: "Create release"
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           prerelease: false
           generate_release_notes: true

@@ -16,21 +16,24 @@ CHECKSUMS           := $(RELEASE_DIR)/SHA256SUMS
 EXAMPLE_CONFIG      := $(PROJECT)/config/default_config.conf
 EXAMPLE_CONFIG_COPY := $(RELEASE_DIR)/$(PACKAGE).conf
 
-.PHONY: all install uninstall clean
+.PHONY: all install uninstall clean FORCE
 
 all: $(ZIP) $(EXAMPLE_CONFIG_COPY) $(CHECKSUMS)
 
 $(RELEASE_DIR):
 	mkdir -p "$@"
 
-$(ZIP): | $(RELEASE_DIR)
+# Archives are built from git, not from files make can track, so they are always rebuilt.
+FORCE:
+
+$(ZIP): FORCE | $(RELEASE_DIR)
 	git archive \
 	--prefix=$(PROJECT)/ \
 	--format=zip \
 	--output "$@" \
 	"$(BRANCH):$(PROJECT)"
 
-$(INSTALLER_ZIP) $(INSTALLER_TAR): | $(RELEASE_DIR)
+$(INSTALLER_ZIP) $(INSTALLER_TAR): FORCE | $(RELEASE_DIR)
 	git archive --prefix=$(PROJECT)/ --output "$@" "$(BRANCH)" main.lua LICENSE $(PROJECT)
 
 $(CHECKSUMS): $(INSTALLER_ZIP) $(INSTALLER_TAR)
@@ -44,7 +47,8 @@ install: $(EXAMPLE_CONFIG)
 	install -d "$(PREFIX)/scripts/$(PROJECT)/"
 	cp -a -- "./$(PROJECT)" "$(PREFIX)/scripts/"
 	if [ ! -f "$(PREFIX)/script-opts/$(PACKAGE).conf" ]; then \
-		install -Dm644 "$(EXAMPLE_CONFIG)" "$(PREFIX)/script-opts/$(PACKAGE).conf"; \
+		install -d "$(PREFIX)/script-opts" && \
+		install -m 644 "$(EXAMPLE_CONFIG)" "$(PREFIX)/script-opts/$(PACKAGE).conf"; \
 	fi
 
 uninstall:

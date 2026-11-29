@@ -11,7 +11,7 @@ Save video and audio clips directly from mpv. Set a start and end time, preview 
 
 **[Open the installation page](https://itstatsuya.github.io/videoclip/)** or paste one command below. You only need [mpv](https://mpv.io/installation/) installed; **Git is not required**.
 
-The installer downloads the plugin archive, creates `scripts` and `script-opts`, and installs a default config only if one does not already exist. On a fresh install it asks where to save clips, the video format, CPU or GPU encoding, and the video height; press Enter to keep each default. It never asks again or touches an existing config. To skip the questions, add `-Defaults` (PowerShell) or `--defaults` (shell, as `sh -s -- --defaults`). On Windows, it also installs FFmpeg if it is missing and adds it to your user `PATH`. Run it as your normal user, then restart mpv.
+The installer downloads the plugin archive, creates `scripts` and `script-opts`, and installs a default config only if one does not already exist. On a fresh install it asks where to save clips, the video format, CPU or GPU encoding, and the video height; press Enter to keep each default. It never asks again or touches an existing config. To skip the questions, add `-Defaults` (PowerShell) or `--defaults` (shell, as `sh -s -- --defaults`). On Windows, if FFmpeg is missing it asks whether to install it (with winget, or a portable copy) and adds it to your user `PATH`; with `-Defaults` or no console it installs FFmpeg without asking, and `-SkipFfmpeg` skips it. Run it as your normal user, then restart mpv.
 
 ### Windows — PowerShell
 
@@ -19,7 +19,7 @@ The installer downloads the plugin archive, creates `scripts` and `script-opts`,
 & ([scriptblock]::Create((Invoke-RestMethod 'https://itstatsuya.github.io/videoclip/install.ps1')))
 ```
 
-[Read the PowerShell installer](docs/install.ps1). It uses `MPV_HOME` when set, otherwise detects `portable_config` beside mpv on PATH or running, and falls back to `%APPDATA%/mpv`.
+[Read the PowerShell installer](docs/install.ps1). It uses `MPV_HOME` when set, otherwise detects `portable_config` beside mpv on PATH or running (including the real mpv folder behind Scoop and Chocolatey launchers), and falls back to `%APPDATA%/mpv`. A relative `-ConfigDir` is resolved from your current PowerShell folder.
 
 For a portable player that cannot be detected, or a custom `--config-dir`, pass the actual configuration folder:
 
@@ -99,6 +99,8 @@ The default output folders are your Videos and Music folders (Movies on macOS fo
 
 Setting the endpoints in reverse order swaps them automatically. Saving a clip keeps the range; loading another file clears it. Existing output names receive a numeric suffix.
 
+The menu shows the selected range and its length, with a bar marking the selection and the playhead. Each row starts with its shortcut key; keys with an arrow are pressed with Shift. In preferences, only the shortcuts shown on the current page are active.
+
 ## Preferences and the script-opts folder
 
 **`script-opts` must exist and be writable to save preferences.** It is not present in every mpv installation. The installers above create it, and the script also attempts to create it when you save.
@@ -161,7 +163,23 @@ video_encoder=cpu
 
 **Run the same installation command again**, then restart mpv. Your saved preferences stay in `script-opts/videoclip.conf`.
 
-Before replacing an existing plugin, the installer moves it into `videoclip-backups` in your mpv configuration directory. This backup is outside `scripts`, so mpv will not load two copies. The installers download the latest GitHub release and check it against the release's `SHA256SUMS`. Failed or mismatched downloads leave the installed plugin untouched.
+Before replacing an existing plugin, the installer moves it into `videoclip-backups` in your mpv configuration directory. This backup is outside `scripts`, so mpv will not load two copies, and only the three most recent backups are kept. The installers download the latest GitHub release and check it against the release's `SHA256SUMS`. Failed or mismatched downloads leave the installed plugin untouched. The checksum file comes from the same release, so it detects damaged downloads rather than a compromised GitHub account.
+
+To install a specific release instead of the latest, add `-Version v1.2.3` (PowerShell) or `--version v1.2.3` (shell, as `sh -s -- --version v1.2.3`).
+
+## Uninstall
+
+Run the installer with `-Uninstall` (PowerShell) or `--uninstall` (shell). Add the same `-ConfigDir` or folder argument you installed with.
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod 'https://itstatsuya.github.io/videoclip/install.ps1'))) -Uninstall
+```
+
+```sh
+curl -fsSL https://itstatsuya.github.io/videoclip/install.sh | sh -s -- --uninstall
+```
+
+This removes `scripts/videoclip` and `videoclip-backups`. On Windows it also removes an FFmpeg the installer downloaded to `%LOCALAPPDATA%\videoclip\ffmpeg`, along with its user `PATH` entry. FFmpeg installed through winget, Scoop or Chocolatey is left alone. `script-opts/videoclip.conf` is kept; delete it yourself if you no longer want your preferences.
 
 **Existing Git installations:** the installer will not replace a Git checkout. Continue using `git pull --ff-only` inside that checkout, or move the checkout outside `scripts` before using the one-command installer. Keep `script-opts/videoclip.conf` in place to retain preferences.
 

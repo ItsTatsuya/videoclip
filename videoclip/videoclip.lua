@@ -6,7 +6,7 @@ Videoclip - mp4/webm clips creator for mpv.
 ]]
 
 local mp = require('mp')
-local OSD = require('osd_styler')
+local ui = require('ui')
 local p = require('platform')
 local h = require('helpers')
 local make_encoder = require('encoder.encoder')
@@ -24,7 +24,13 @@ local main_menu
 local pref_menu
 local active_menu
 
-local CATBOX_MAX_BYTES = 200 * 1024 * 1024
+local MB = 1024 * 1024
+local UPLOAD_HOSTS = {
+    catbox = { name = 'catbox.moe', label = 'Catbox', max_bytes = 200 * MB, limit = '200 MB',
+               endpoint = 'https://catbox.moe/user/api.php' },
+    litterbox = { name = 'litterbox.catbox.moe', label = 'Litterbox', max_bytes = 1024 * MB, limit = '1 GB',
+                  endpoint = 'https://litterbox.catbox.moe/resources/internals/api.php' },
+}
 local utils = require('mp.utils')
 
 ------------------------------------------------------------
@@ -47,44 +53,53 @@ local function force_resolution(width, height, clip_fn, ...)
     if not ok then error(err) end
 end
 
+local function upload_host()
+    return config.litterbox and UPLOAD_HOSTS.litterbox or UPLOAD_HOSTS.catbox
+end
+
+--- Return the curl arguments for a catbox or litterbox upload.
+local function catbox_upload_args(outfile)
+    local host = upload_host()
+    -- -f makes HTTP errors fail with exit code 22 instead of passing an error page off as the URL.
+    local args = { p.curl_exe, '-sS', '-f', '-F', 'reqtype=fileupload' }
+    if config.litterbox then
+        table.insert(args, '-F')
+        table.insert(args, 'time=' .. config.litterbox_expire)
+    end
+    table.insert(args, '-F')
+    table.insert(args, h.curl_form_file('fileToUpload', outfile))
+    table.insert(args, host.endpoint)
+    return args
+end
+
 local function upload_to_catbox(outfile)
+    local host = upload_host()
     local info = utils.file_info(outfile)
-    if info and info.size and info.size > CATBOX_MAX_BYTES then
-        h.notify_error("Error: file is larger than catbox's 200 MB limit.", "error", 4)
+    if info and info.size and info.size > host.max_bytes then
+        h.notify_error(string.format("Error: the file is larger than %s's %s limit.", host.name, host.limit), "error", 4)
         return
     end
 
-    local endpoint = config.litterbox and 'https://litterbox.catbox.moe/resources/internals/api.php' or 'https://catbox.moe/user/api.php'
-    h.notify("Uploading to " .. (config.litterbox and "litterbox.catbox.moe..." or "catbox.moe..."), "info", 9999)
+    h.notify("Uploading to " .. host.name .. "…", "info", 9999)
 
-    local args = {
-        p.curl_exe, '-s',
-        '-F', 'reqtype=fileupload',
-        '-F', h.curl_form_file('fileToUpload', outfile),
-        endpoint,
-    }
-    if config.litterbox then
-        table.insert(args, 5, 'time=' .. config.litterbox_expire)
-        table.insert(args, 5, '-F')
-    end
-
-    h.subprocess_async(args, function(_, r, _)
+    h.subprocess_async(catbox_upload_args(outfile), function(_, r, _)
         if not r or r.status < 0 or r.status > 99 then
             h.notify_error("Error: Failed to upload. Make sure cURL is installed and in your PATH.", "error", 3)
             return
         elseif r.status ~= 0 then
-            h.notify_error("Error: Failed to upload to " .. (config.litterbox and "litterbox.catbox.moe" or "catbox.moe"), "error", 3)
+            mp.msg.error("curl: " .. h.strip(r.stderr or ""))
+            h.notify_error(string.format("Error: Failed to upload to %s (curl exit code %d).", host.name, r.status), "error", 4)
             return
         end
 
         local url = h.strip(r.stdout or "")
-        mp.msg.info("Catbox URL: " .. url)
+        mp.msg.info("Upload response: " .. url)
         p.copy_or_open_url(url)
     end)
 end
 
 local function upload_to_custom(outfile)
-    h.notify("Upload to custom destination", "info", 9999)
+    h.notify("Uploading with custom_upload_command…", "info", 9999)
 
     local exec_args = h.build_upload_command(config.custom_upload_command, outfile)
     if #exec_args == 0 then
@@ -111,19 +126,6 @@ local function upload_video(outfile)
     else
         upload_to_catbox(outfile)
     end
-end
-
-local function fmt_upload_dest()
-    local upload_dest
-    if config.custom_upload_command ~= '' then
-        upload_dest = 'custom upload'
-    elseif config.litterbox then
-        upload_dest = 'litterbox.catbox.moe (' .. config.litterbox_expire .. ')'
-    else
-        upload_dest = 'catbox.moe'
-    end
-
-    return upload_dest
 end
 
 local function clear_preview_loop()
@@ -156,47 +158,17 @@ function Menu:binding_name(key)
     return self.binding_prefix .. key
 end
 
-function Menu:overlay_draw(text)
-    local lines, longest, line_units = {}, 1, 0
-    for line in (text .. '\\N'):gmatch('(.-)\\N') do
-        lines[#lines + 1] = line
-        line_units = line_units + (line == '' and 0.35 or 1.15)
-        local cell_index = 0
-        for cell in (line .. '\t'):gmatch('(.-)\t') do
-            local plain = cell:gsub('{[^}]*}', ''):gsub('\\h', ' ')
-            local length = 0
-            for _ in plain:gmatch('[%z\1-\127\194-\244]') do length = length + 1 end
-            local offset = cell_index == 0 and 0 or cell_index == 1 and 5.6 or 16
-            longest = math.max(longest, length + offset / 0.55)
-            cell_index = cell_index + 1
-        end
-    end
-    local screen_w, screen_h = 1280, 720
+function Menu:draw(panel)
+    local screen_w, screen_h
     if mp.get_osd_size then screen_w, screen_h = mp.get_osd_size() end
-    if not screen_w or not screen_h or screen_w <= 0 or screen_h <= 0 then screen_w, screen_h = 1280, 720 end
-    local canvas_w = 720 * (screen_w or 1280) / math.max(1, screen_h or 720)
-    local size = math.max(1, math.min(config.font_size * 0.85, 650 / line_units, (canvas_w - 64) / (longest * 0.55)))
-    local width = math.min(canvas_w - 24, longest * size * 0.55 + 32)
-    local height = line_units * size + 24
-    local align = tonumber(config.osd_align) or 7
-    local column, band = (align - 1) % 3, math.floor((align - 1) / 3)
-    local x = column == 0 and 12 or column == 1 and (canvas_w - width) / 2 or canvas_w - width - 12
-    local y = band == 2 and 12 or band == 1 and (720 - height) / 2 or 708 - height
-    -- Blur only the backdrop drawing; text stays crisp in separate ASS events.
-    local events = { string.format('{\\an7\\pos(%.2f,%.2f)\\bord0\\shad0\\blur8\\1c&H101010&\\1a&H90&\\p1}m 0 0 l %.2f 0 %.2f %.2f 0 %.2f{\\p0}', x + 6, y + 6, width - 12, width - 12, height - 12, height - 12) }
-    local line_y = y + 12
-    for _, line in ipairs(lines) do
-        local cell_index = 0
-        for cell in (line .. '\t'):gmatch('(.-)\t') do
-            local offset = cell_index == 0 and 0 or cell_index == 1 and size * 5.6 or size * 16
-            cell = cell:gsub('{\\fs[^}]+}', ''):gsub('{\\an%d}', '')
-            events[#events + 1] = string.format('{\\an7\\pos(%.2f,%.2f)\\fs%.2f\\bord0.6\\shad0\\1c&HFFFFFF&}%s', x + 16 + offset, line_y, size, cell)
-            cell_index = cell_index + 1
-        end
-        line_y = line_y + size * (line == '' and 0.35 or 1.15)
-    end
-    self.overlay.res_x, self.overlay.res_y = canvas_w, 720
-    self.overlay.data = table.concat(events, '\n')
+    local data, res_x, res_y = panel:render({
+        font_size = config.font_size,
+        align = config.osd_align,
+        screen_w = screen_w,
+        screen_h = screen_h,
+    })
+    self.overlay.res_x, self.overlay.res_y = res_x, res_y
+    self.overlay.data = data
     self.overlay:update()
 end
 
@@ -210,11 +182,19 @@ function Menu:open()
             if self.open_state and (not self.visible_keys or self.visible_keys[binding.key]) then binding.fn() end
         end)
     end
+    if self.refresh and not self.refresh_timer then
+        -- Only an open menu refreshes (playhead, encode progress); a closed one costs nothing.
+        self.refresh_timer = mp.add_periodic_timer(0.25, function() self:refresh() end)
+    end
     self:update()
 end
 
 function Menu:close(switching)
     self.open_state = false
+    if self.refresh_timer then
+        self.refresh_timer:kill()
+        self.refresh_timer = nil
+    end
     for _, val in pairs(self.keybindings) do
         mp.remove_key_binding(self:binding_name(val.key))
     end
@@ -346,41 +326,102 @@ main_menu.open = function()
     Menu.open(main_menu)
 end
 
+local function finite(seconds)
+    return type(seconds) == 'number' and seconds == seconds and seconds ~= math.huge and seconds ~= -math.huge
+end
+
 local function menu_time(seconds)
-    if seconds < 0 or seconds ~= seconds or seconds == math.huge then return '—' end
+    if not finite(seconds) or seconds < 0 then return '—' end
     local ms = math.floor(seconds * 1000 + 0.5)
+    local hours = math.floor(ms / 3600000)
+    if hours > 0 then
+        return string.format('%d:%02d:%02d.%03d', hours, math.floor(ms / 60000) % 60, math.floor(ms / 1000) % 60, ms % 1000)
+    end
     return string.format('%02d:%02d.%03d', math.floor(ms / 60000), math.floor(ms / 1000) % 60, ms % 1000)
+end
+
+local function resolution_label()
+    if config.video_width == -2 and config.video_height == -2 then return 'Source size' end
+    if config.video_width < 0 then return config.video_height .. 'p' end
+    if config.video_height < 0 then return config.video_width .. ' wide' end
+    return string.format('%s × %s', config.video_width, config.video_height)
+end
+
+local function video_format_label()
+    return config.video_format == 'mp4' and 'MP4 (H.264)' or 'WebM (' .. config.video_format:upper() .. ')'
+end
+
+local function upload_label()
+    if config.custom_upload_command ~= '' then return 'Custom command' end
+    if config.litterbox then return 'Litterbox · ' .. config.litterbox_expire end
+    return 'Catbox'
+end
+
+function main_menu:status_line(ready)
+    --- One plain line under the title describing the range, or what to do next.
+    local start, stop = self.timings['start'], self.timings['end']
+    if encoder.is_busy() then
+        return string.format('Encoding… %ds', encoder.elapsed() or 0), 'amber'
+    elseif ready then
+        return string.format('%s – %s   (%.3f s)', menu_time(start), menu_time(stop), self.timings:duration())
+    elseif start < 0 then
+        return 'Press s to set the start'
+    elseif stop < 0 then
+        return string.format('From %s · press e to set the end', menu_time(start))
+    end
+    return 'The end must be after the start', 'amber'
 end
 
 function main_menu:update()
     if not self.open_state then return end
-    local osd = OSD:new():config(config)
     local ready = self.timings:validate()
-    osd:submenu('Videoclip'):newline()
-    self.last_busy = encoder.is_busy()
-    if encoder.is_busy() then osd:append('Encoding…')
-    elseif ready then osd:selected('Range ready')
-    elseif self.timings.start < 0 then osd:append('Press s to set the start')
-    elseif self.timings['end'] < 0 then osd:append('Press e to set the end')
-    else osd:append('End must be after start') end
-    osd:newline():append('Start: '):bold(menu_time(self.timings['start'])):append('    End: '):bold(menu_time(self.timings['end']))
-    if ready then osd:newline():hint(string.format('Duration: %.3f seconds', self.timings:duration())) end
-    osd:newline()
+    self.last_state = self:refresh_state()
+    local panel = ui.panel()
+    panel:title('Videoclip')
+    panel:line(self:status_line(ready))
+    panel:timeline(self.timings['start'], self.timings['end'],
+            mp.get_property_number('time-pos'), mp.get_property_number('duration'))
     local backend = (config.use_ffmpeg or config.copy_streams) and 'ffmpeg' or 'mpv'
-    if not encoder.is_alive(backend) then osd:red(backend .. ' is unavailable.'):newline() end
-    osd:newline():submenu('Selection'):newline()
-    osd:tab():item('s / e: '):append('Set start / end'):newline()
-    osd:tab():item('Shift+s / Shift+e: '):append('Use subtitle times'):newline()
-    osd:tab():item('[ / ]: '):append('Go to start / end'):newline()
-    osd:tab():item('l: '):append(preview_loop_active() and 'Stop preview loop' or 'Preview loop')
-        :append('    '):item('r: '):append('Reset'):newline()
-    osd:newline():submenu('Export'):newline()
-    osd:tab():item('c: '):append('Save video    '):item('a: '):append('Save audio'):newline()
-    osd:tab():item('x: '):append('Upload to ' .. (config.custom_upload_command ~= '' and 'custom host' or config.litterbox and 'Litterbox' or 'Catbox')):newline()
-    if not config.copy_streams then osd:tab():item('Shift+c / Shift+x: '):append('Export at 1080p'):newline() end
-    osd:tab():item('k: '):append('Mode: ' .. (config.copy_streams and 'Stream copy' or 'Re-encode')):newline()
-    osd:newline():item('p: '):append('Preferences    '):item('Esc: '):append('Close')
-    self:overlay_draw(osd:get_text())
+    if not encoder.is_alive(backend) then panel:line(backend .. ' is unavailable', 'red') end
+
+    panel:separator()
+    panel:row('s', 'Set start')
+    panel:row('e', 'Set end')
+    panel:row('S', 'Start from subtitle')
+    panel:row('E', 'End from subtitle')
+    panel:row('[', 'Go to start')
+    panel:row(']', 'Go to end')
+    panel:row('l', preview_loop_active() and 'Stop preview loop' or 'Preview loop')
+    panel:row('r', 'Reset')
+
+    panel:separator()
+    panel:row('c', 'Save video', config.copy_streams and 'Original streams'
+            or (config.video_format == 'mp4' and 'MP4' or 'WebM') .. ', ' .. resolution_label())
+    panel:row('a', 'Save audio', config.copy_streams and 'Original codec' or config.audio_format:upper())
+    panel:row('x', 'Upload', upload_label())
+    if not config.copy_streams then
+        panel:row('C', 'Save at 1080p')
+        panel:row('X', 'Upload at 1080p')
+    end
+    panel:row('k', 'Mode', config.copy_streams and 'Stream copy' or 'Re-encode')
+
+    panel:separator()
+    panel:row('p', 'Preferences')
+    panel:row('ESC', 'Close')
+    self:draw(panel)
+end
+
+function main_menu:refresh_state()
+    --- A summary of what the open menu shows that changes on its own.
+    local pos = mp.get_property_number('time-pos')
+    return string.format('%s|%s|%s', tostring(encoder.is_busy()), tostring(encoder.elapsed()),
+            pos and string.format('%.1f', pos) or '')
+end
+
+function main_menu:refresh()
+    if self.open_state and self:refresh_state() ~= self.last_state then
+        self:update()
+    end
 end
 
 function main_menu:create_clip(clip_type, on_complete_fn)
@@ -505,16 +546,6 @@ for i, quality in ipairs(pref_menu.video_qualities) do
         pref_menu.video_qualities.selected = i
         break
     end
-end
-
-function pref_menu:get_selected_resolution()
-    if config.video_width == -2 and config.video_height == -2 then return 'Source size' end
-    if config.video_width == -2 then return config.video_height .. 'p' end
-    return string.format(
-            '%s x %s',
-            config.video_width == -2 and 'auto' or config.video_width,
-            config.video_height == -2 and 'auto' or config.video_height
-    )
 end
 
 function pref_menu:cycle_resolutions()
@@ -648,78 +679,90 @@ function pref_menu:cycle_litterbox_expiration()
     self:update()
 end
 
+local function on_off(value)
+    return value and 'On' or 'Off'
+end
+
+local function short_path(path)
+    return h.ellipsize_middle((path or ''):gsub('\\', '/'), 40)
+end
+
 function pref_menu:update()
-    local osd = OSD:new():config(config)
-    self.visible_keys = { ['1'] = true, ['2'] = true, ['3'] = true, s = true, ESC = true, q = true }
-    local function row(key, label, value)
-        self.visible_keys[key] = true
-        local display_key = key:match('^%u$') and 'Shift+' .. key:lower() or key
-        osd:item(display_key):append('\t'):append(label)
-        if value ~= nil then osd:append('\t'):append(value) end
-        osd:newline()
+    local panel = ui.panel()
+    panel:title('Preferences')
+    panel:tabs({
+        { key = '1', label = 'Video' },
+        { key = '2', label = 'Audio' },
+        { key = '3', label = 'Upload' },
+    }, self.page)
+
+    local function toggle_row(key, label, value)
+        panel:row(key, label, on_off(value))
     end
-    local function section(label)
-        osd:newline():submenu(label):newline()
+
+    if self.page ~= 'Upload' then
+        panel:row('C', 'Mode', config.copy_streams and 'Stream copy' or 'Re-encode')
     end
-    osd:submenu('Preferences'):newline()
-    for i, page in ipairs({ 'Video', 'Audio', 'Upload' }) do
-        local label = i .. ' ' .. page
-        if self.page == page then osd:selected('[' .. label .. ']') else osd:muted(label) end
-        osd:append('    ')
-    end
-    osd:newline()
-    if self.page ~= 'Upload' then row('C', 'Mode', config.copy_streams and 'Stream copy' or 'Re-encode') end
     if self.page == 'Video' then
         if config.copy_streams then
-            osd:tab():append('Original streams · keyframe cuts · no subtitle burning'):newline()
+            panel:hint('Original streams · keyframe cuts · no subtitle burning')
         else
-            row('g', 'Backend', config.use_ffmpeg and 'FFmpeg' or 'mpv')
-            section('Video')
-            row('f', 'Format', config.video_format == 'mp4' and 'MP4 (H.264)' or 'WebM (' .. config.video_format:upper() .. ')')
-            row('r', 'Resolution', self:get_selected_resolution())
-            row('F', 'Frame rate', config.video_fps == 'auto' and 'Source' or config.video_fps)
-            if config.video_format == 'mp4' then row('N', 'Encoder', config.video_encoder == 'cpu' and 'CPU' or 'GPU (Auto)') end
-            row('Q', 'Quality', config.video_quality)
-            osd:hint('Lower quality values give more detail.'):newline()
-            if config.video_format ~= 'mp4' or config.video_encoder == 'cpu' then
-                row('b', 'Bitrate', config.video_bitrate)
-                if config.video_format == 'mp4' then row('P', 'Preset', config.preset) end
+            panel:row('g', 'Backend', config.use_ffmpeg and 'FFmpeg' or 'mpv')
+            panel:heading('Video')
+            panel:row('f', 'Format', video_format_label())
+            panel:row('r', 'Resolution', resolution_label())
+            panel:row('F', 'Frame rate', config.video_fps == 'auto' and 'Source' or tostring(config.video_fps))
+            if config.video_format == 'mp4' then
+                panel:row('N', 'Encoder', config.video_encoder == 'cpu' and 'CPU' or 'GPU (Auto)')
             end
-            row('h', 'HDR to SDR', config.hdr_to_sdr and 'On' or 'Off')
-        end
-        if not config.copy_streams then
-            section('Subtitles')
+            panel:row('Q', 'Quality', tostring(config.video_quality))
+            panel:hint('Lower values keep more detail.')
+            if config.video_format ~= 'mp4' or config.video_encoder == 'cpu' then
+                panel:row('b', 'Bitrate', config.video_bitrate)
+                if config.video_format == 'mp4' then panel:row('P', 'Preset', config.preset) end
+            end
+            toggle_row('h', 'HDR to SDR', config.hdr_to_sdr)
+
+            panel:heading('Subtitles')
             local visible = mp.get_property('sub-visibility') == 'yes' or mp.get_property('secondary-sub-visibility') == 'yes'
-            row('e', 'Subtitles', visible and 'On' or 'Off')
-            osd:hint('Also changes subtitles during playback.'):newline()
-            if config.use_ffmpeg then osd:hint('Subtitles / HDR: press g to use mpv.'):newline() end
+            toggle_row('e', 'Burn in subtitles', visible)
+            panel:hint('Also changes subtitles during playback.')
+            if config.use_ffmpeg then panel:hint('Subtitles and HDR need the mpv backend (g).') end
         end
     elseif self.page == 'Audio' then
-        section('Audio')
-        row('m', 'Mute audio', mp.get_property('mute') == 'yes' and 'On' or 'Off')
-        if mp.get_property('mute') == 'yes' then osd:hint('Unmute to save an audio clip.'):newline() end
+        panel:heading('Audio')
+        local muted = mp.get_property('mute') == 'yes'
+        toggle_row('m', 'Mute audio', muted)
+        if muted then panel:hint('Unmute to save an audio clip.') end
         if not config.copy_streams then
-            row('a', 'Audio format', config.audio_format)
-            row('B', 'Audio bitrate', config.audio_bitrate)
-            osd:hint('Applies to audio clips and MP4 video.'):newline()
-            if config.video_format ~= 'mp4' then osd:hint('WebM video uses Opus.'):newline() end
+            panel:row('a', 'Audio format', config.audio_format:upper())
+            panel:row('B', 'Audio bitrate', config.audio_bitrate)
+            panel:hint('Applies to audio clips and MP4 video.')
+            if config.video_format ~= 'mp4' then panel:hint('WebM video always uses Opus.') end
         else
-            osd:tab():append('Copy mode keeps the original audio codec.'):newline()
+            panel:hint('Copy mode keeps the original audio codec.')
         end
     else
-        section('Upload')
+        panel:heading('Upload')
         if config.custom_upload_command ~= '' then
-            osd:tab():append('Custom upload command'):newline()
+            panel:info('Destination', 'Custom command')
         else
-            row('x', 'Destination', config.litterbox and 'Litterbox' or 'Catbox')
-            if config.litterbox then row('z', 'Expires after', config.litterbox_expire) end
+            panel:row('x', 'Destination', upload_host().label)
+            if config.litterbox then panel:row('z', 'Expires after', config.litterbox_expire) end
+            panel:hint('Size limit: ' .. upload_host().limit)
         end
-        section('Folders')
-        osd:tab():append('Video · '):append(h.ass_escape(h.ellipsize_middle(config.video_folder_path:gsub('\\', '/'), 48))):newline()
-        osd:tab():append('Audio · '):append(h.ass_escape(h.ellipsize_middle(config.audio_folder_path:gsub('\\', '/'), 48))):newline()
+        panel:heading('Folders')
+        panel:info('Video', short_path(config.video_folder_path))
+        panel:info('Audio', short_path(config.audio_folder_path))
     end
-    osd:newline():item('s: '):append('Save    '):item('Esc: '):append('Back')
-    self:overlay_draw(osd:get_text())
+    panel:separator()
+    panel:row('s', 'Save')
+    panel:row('ESC', 'Back')
+
+    -- Only shortcuts shown on this page work, so hidden settings can't change by accident.
+    self.visible_keys = panel.keys
+    self.visible_keys.q = true
+    self:draw(panel)
 end
 
 function pref_menu:save()
@@ -825,7 +868,7 @@ mp.register_event("file-loaded", function()
     end
 end)
 
--- Refresh a reopened menu when an asynchronous encode finishes.
-mp.add_periodic_timer(0.5, function()
-    if main_menu.open_state and main_menu.last_busy ~= encoder.is_busy() then main_menu:update() end
+-- Refresh an open menu as soon as an encode starts or finishes.
+encoder.on_busy_change(function()
+    if main_menu.open_state then main_menu:update() end
 end)

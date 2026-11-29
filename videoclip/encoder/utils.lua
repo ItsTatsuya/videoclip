@@ -61,15 +61,34 @@ function this.current_track_ff_index(track_type)
     return tostring(value)
 end
 
+--- Return the file of the selected track when it was loaded from a separate file
+--- (e.g. --audio-file), or nil when the track lives in the main input.
+function this.current_track_external_file(track_type)
+    if mp.get_property_native(string.format("current-tracks/%s/external", track_type)) ~= true then
+        return nil
+    end
+    local filename = mp.get_property_native(string.format("current-tracks/%s/external-filename", track_type))
+    if h.is_empty(filename) then
+        return nil
+    end
+    return filename
+end
+
 --- Build a `-map` argument for the selected track of the given type.
+--- input_index is the ffmpeg input holding the track (0 for the main file).
 --- Uses the fallback (e.g. "0:v:0") when the selected track is unknown.
 --- Examples:
 ---    ffmpeg_stream_map("audio", "0:a:0?") → "0:1"   (when the audio ff-index is 1)
+---    ffmpeg_stream_map("audio", "0:a:0?", 1) → "1:0" (external audio file, ff-index 0)
 ---    ffmpeg_stream_map("video", "0:v:0") → "0:v:0"  (when the video ff-index is unknown, fallback is returned)
-function this.ffmpeg_stream_map(track_type, fallback)
+function this.ffmpeg_stream_map(track_type, fallback, input_index)
+    input_index = input_index or 0
     local ff_index = this.current_track_ff_index(track_type)
     if ff_index ~= nil then
-        return string.format("0:%s", ff_index)
+        return string.format("%d:%s", input_index, ff_index)
+    end
+    if input_index ~= 0 then
+        return string.format("%d:%s:0?", input_index, track_type:sub(1, 1))
     end
     return fallback
 end
